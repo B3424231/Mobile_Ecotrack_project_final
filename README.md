@@ -1,56 +1,40 @@
-# Welcome to your Expo app 👋
+# EcoTrack for Android
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+EcoTrack is a hybrid campus air-conditioning management system. Maintenance technicians use Android to access assigned locations and equipment, receive alerts and submit progress and evidence. Facilities administrators perform campus administration and review on Windows.
 
-## Get started
+- [Landing page, Android APK and user manual](https://ecotrack-webpage.vercel.app/)
+- [Windows source, Flask backend, local SQLite and desktop migrations](https://github.com/B3424231/Desktop_Ecotrack_project_final)
 
-1. Install dependencies
+## Features
 
-   ```bash
-   npm install
-   ```
+| Module | Technician workflow |
+| --- | --- |
+| Account and profile | Activate an administrator-created account with the temporary email code and set a permanent password before signing in. Recover an account by email, manage profile settings and sign out. |
+| Dashboard and equipment | Review assigned locations and AC equipment. Check controller connectivity and measured telemetry. Use available controls, scheduling or controller setup only when allowed by the assigned permissions and supported hardware. |
+| Monitoring | Review Daily Logs and available runtime, energy and cost summaries. Missing measurements remain unavailable. |
+| Notifications | Receive assigned alerts while the app is in use, view and update read/unread state, and open related maintenance records. Android push requires the app's notification permission and a configured push backend. |
+| Maintenance and repairs | Open an assignment, complete its checklist, attach evidence as required, submit an update or repair, and review the administrator's decision. Shared records appear in Windows. |
+| Campus administration | The Windows app handles administrator registration, technician provisioning, campus-wide assignments, reviews and authorized Activity Logs. |
 
-2. Start the app
+## Build and run
 
-   ```bash
-   npx expo start
-   ```
+The Android release uses Expo SDK 57, React Native 0.86, TypeScript, Expo Router and Supabase. Use Node.js 24 with npm, and the Android toolchain described in the [Expo SDK 57 reference](https://docs.expo.dev/versions/v57.0.0/). A physical Android device is needed to exercise Bluetooth, Wi-Fi provisioning and a real controller. The existing version 1.0.0 build 3 APK declares Android 7.0 (API 24) as its minimum.
 
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```powershell
+npm ci
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+npm run typecheck
+npm start
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Set `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` for the intended Supabase project. Use only the browser/mobile-safe publishable or anon key in `EXPO_PUBLIC_*` values. Native controller and push workflows require a development build or signed APK. With the native toolchain configured, run `npm run android`. For a signed hosted build, install the project-approved EAS CLI, authenticate to the authorized Expo project, and run `eas build --platform android --profile production`. Provide the approved Firebase Android client configuration locally as `google-services.json` and use the matching project signing and push credentials through EAS. Keep local signing files, service-role keys and Firebase server credentials out of source control.
 
-### Other setup steps
+## Shared backend
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+The [Supabase setup guide](supabase/README.md) documents the required baseline, migrations, native push, Auth, Storage, and integration checks. Review and apply migrations in an isolated project first. Use the [Edge Functions](supabase/functions), [migrations](supabase/migrations), and [branded email templates](supabase/templates). Configure an approved SMTP sender on a verified domain and check actual email delivery. The Android app uses authenticated Supabase and does not read the desktop SQLite file.
 
-## Learn more
+Run `npm run test:backend`, `npm run test:database`, and `npm run typecheck` for the automated checks. Test push delivery, activation, and equipment behavior on a real device with dedicated test accounts before distributing a new APK.
 
-To learn more about developing your project with Expo, look at the following resources:
+## Team
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Rey O. Solamillo, Christian Lord V. Estorba, and June Russell N. Patris.
