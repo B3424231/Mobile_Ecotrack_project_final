@@ -33,7 +33,7 @@ import { AppIcon } from '@/components/app-icon';
 import { ControllerRegistrationSteps, registrationStep } from '@/components/controller-registration-steps';
 import { LocationIcon } from '@/components/location-icon';
 import { useSettings } from '@/context/settings-context';
-import { CloudHardware, type AcDeviceMode, type IrCapture } from '@/services/cloud-hardware';
+import { CloudHardware, type IrCapture } from '@/services/cloud-hardware';
 import { requestId } from '@/services/ble-protocol';
 import { webBluetoothAvailability } from '@/services/web-bluetooth';
 import { resolveWorkerAssignment } from '@/services/supabase';
@@ -111,7 +111,7 @@ function formatConnectionLatency(result: { online: boolean; pingMs: number | nul
 }
 
 export default function DevicesScreen() {
-  const { effectiveTheme, colors, settings, triggerHaptic, formatTemperatureDisplay } = useSettings();
+  const { effectiveTheme, colors, settings, triggerHaptic } = useSettings();
   const styles = themedStyles[effectiveTheme];
   const { userId, userEmail, userName, userType } = useAuth();
   const isDark = effectiveTheme === 'dark';
@@ -134,6 +134,7 @@ export default function DevicesScreen() {
   const [activeFilter, setActiveFilter] = useState<FilterTab>('all');
 
   // State: Selected Device Details & Options
+  const [powerCommandPending, setPowerCommandPending] = useState(false);
   const [selectedDevice, setSelectedDevice] = useState<Esp32Device | null>(null);
   const [detailsModalVisible, setDetailsModalVisible] = useState(false);
   const [optionsModalVisible, setOptionsModalVisible] = useState(false);
@@ -199,7 +200,6 @@ export default function DevicesScreen() {
 
   // Naming & Location State
   const [friendlyName, setFriendlyName] = useState('');
-  const [deviceMode,setDeviceMode]=useState<AcDeviceMode>('both');
   const [registrationNodeId,setRegistrationNodeId]=useState<string | null>(null);
   const [customAirconName, setCustomAirconName] = useState('');
   const [assignmentId, setAssignmentId] = useState<string | null>(null);
@@ -215,6 +215,7 @@ export default function DevicesScreen() {
   const [sniffError, setSniffError] = useState<string | null>(null);
   const remoteSniffRequest = useRef({ id: 0, listening: false });
   const [savingDevice, setSavingDevice] = useState(false);
+  const registrationSavePending = useRef(false);
   const [newlyCreatedDevice, setNewlyCreatedDevice] = useState<Esp32Device | null>(null);
 
   // State: Reconfigure Wi-Fi Modal Flow
@@ -341,7 +342,7 @@ export default function DevicesScreen() {
   const loadRooms = loadDevices;
 
   useEffect(() => {
-    const refresh = createRefreshCoordinator(refreshDeviceData, 150, AppState);
+    const refresh = createRefreshCoordinator(refreshDeviceData, 150, AppState, settings.autoSyncEnabled);
     let disposed = false, readingHardware = false;
     refreshRef.current = refresh;
     void refresh.refresh();
@@ -350,13 +351,14 @@ export default function DevicesScreen() {
       setDevices(current => current.map(device => DeviceService.refreshConnectionAge(device)));
       setSelectedDevice(current => current ? DeviceService.refreshConnectionAge(current) : null);
     };
-    const unsubscribe = DeviceService.subscribeToDeviceChanges(row => {
+    const unsubscribe = settings.autoSyncEnabled ? DeviceService.subscribeToDeviceChanges(row => {
       if (!row || !refresh.isActive()) { refresh.schedule(); return; }
       setDevices(current => current.map(device => DeviceService.applyHardwareState(device, row)));
       setSelectedDevice(current => current ? DeviceService.applyHardwareState(current, row) : null);
-    }, ageDevices);
+    }, ageDevices) : undefined;
+    const ageTimer = settings.autoSyncEnabled ? undefined : setInterval(ageDevices, 15000);
     // Recover missed realtime events using only the visible device identities.
-    const intervalId = setInterval(() => {
+    const intervalId = settings.autoSyncEnabled ? setInterval(() => {
       if (disposed || readingHardware || !refresh.isActive() || !isSessionCurrent()) return;
       const visible = visibleDevices.current;
       if (!visible.length) return;
@@ -374,15 +376,16 @@ export default function DevicesScreen() {
           return current && row ? DeviceService.applyHardwareState(current, row) : current;
         });
       }).catch(() => { /* Keep the last values and their original observation times. */ }).finally(() => { readingHardware = false; });
-    }, settings.syncFrequency * 1000);
+    }, settings.syncFrequency * 1000) : undefined;
     return () => {
       disposed = true;
-      clearInterval(intervalId);
+      if (intervalId) clearInterval(intervalId);
+      if (ageTimer) clearInterval(ageTimer);
       refresh.dispose();
       if (refreshRef.current === refresh) refreshRef.current = null;
-      unsubscribe();
+      unsubscribe?.();
     };
-  }, [refreshDeviceData, isSessionCurrent, setDevices, settings.syncFrequency]);
+  }, [refreshDeviceData, isSessionCurrent, setDevices, settings.autoSyncEnabled, settings.syncFrequency]);
 
   // Filter and Search Logic
   const filteredDevices = devices.filter((device) => {
@@ -491,6 +494,9 @@ export default function DevicesScreen() {
   };
 
   const handleCloseAddModal = () => {
+    if (registrationSavePending.current) return;
+    if (targetBleDevice?.bleId) void BleDeviceService.disconnectBle(targetBleDevice.bleId);
+    setWifiPassword('');
     registrationStartRequest.current += 1;
     bleScanRequest.current += 1;
     wifiSearch.current = { id: wifiSearch.current.id + 1, pending: false };
@@ -508,10 +514,6 @@ export default function DevicesScreen() {
 
   const handleSniffRemote = async () => {
     if (remoteSniffRequest.current.listening) return;
-    if (!assignedIp.trim() || assignedIp.trim() === '0.0.0.0') {
-      Alert.alert('Device IP Unavailable', 'The AC device has not provided a local IP address. Check its Wi-Fi connection, or select your brand manually below.');
-      return;
-    }
     const requestId = ++remoteSniffRequest.current.id;
     remoteSniffRequest.current.listening = true;
     setIsListeningRemote(true);
@@ -528,9 +530,9 @@ export default function DevicesScreen() {
       } else {
         setSniffError(`${result.error || 'No remote signal detected.'} Point the remote directly at the device receiver and press a button, or select your brand manually below. Keep Bluetooth connected to the AC device.`);
       }
-    } catch {
+    } catch (error) {
       if (requestId === remoteSniffRequest.current.id) {
-        setSniffError("Remote signal not detected. Reconnect Bluetooth and retry, or choose the brand manually.");
+        setSniffError(error instanceof Error ? error.message : 'Remote signal not detected. Reconnect Bluetooth and retry.');
       }
     } finally {
       if (requestId === remoteSniffRequest.current.id) {
@@ -557,10 +559,12 @@ export default function DevicesScreen() {
     setIsManualNodeId(false);
     setManualNodeIdInput('');
     setSelectedWifiSsid('');
+    setAssignedIp('');
     setWifiPassword('');
     setShowPassword(false);
     setRememberWifi(true);
-    setFriendlyName('');setDeviceMode('both');setRegistrationNodeId(null);
+    setFriendlyName('');
+    setRegistrationNodeId(null);
     setCustomAirconName('');
     setAssignmentId(null);
     setAvailableAircons([]);
@@ -604,7 +608,9 @@ export default function DevicesScreen() {
       setScanningBle(true);
       setConnectError(null);
       setDiscoveredDevices([]);
-      const nearby = await BleDeviceService.scanNearbyDevices(promptToEnable);
+      const nearby = await BleDeviceService.scanNearbyDevices(promptToEnable, devices => {
+        if (request === bleScanRequest.current) setDiscoveredDevices(devices);
+      });
       if (request === bleScanRequest.current) setDiscoveredDevices(nearby);
     } catch (e) {
       if (request === bleScanRequest.current) setConnectError(e instanceof Error ? e.message : 'Bluetooth scan failed. Please retry.');
@@ -614,45 +620,65 @@ export default function DevicesScreen() {
   };
 
   const handleSelectBleDevice = async (bleDev: BleDiscoveredDevice) => {
+    const request = ++bleScanRequest.current;
     resetRemoteDetection();
     triggerHaptic();
+    setScanningBle(false);
     setTargetBleDevice(bleDev);
+    setAssignedIp('');
     setAddStep('connecting');
     setConnectError(null);
-
+    let bleId: string | undefined;
     try {
-      const bleId = await BleDeviceService.resolveBleIdentifier(bleDev);
-      if (!await BleDeviceService.connectBle(bleId)) throw new Error('Bluetooth connection failed. Ensure the device is powered on and nearby.');
+      bleId = await BleDeviceService.resolveBleIdentifier(bleDev);
       const info = await BleDeviceService.readControllerInfo(bleId);
+      if (request !== bleScanRequest.current) {
+        void BleDeviceService.disconnectBle(bleId);
+        return;
+      }
       if (info.cloud_protocol !== 1 || !/^esp32s3-[a-f0-9]{12}$/.test(info.device_id))
-        throw new Error('Flash the current EcoTrack cloud AC device sketch before registration.');
-      setTargetBleDevice({ ...bleDev, deviceId: info.device_id, bleId, macAddress: bleId });
-      const status = await CloudHardware.registrationStatus(info);
-      const profiles = await AcControllerService.getAllAircons();
-      setAvailableAircons(profiles);setRegistrationNodeId(status.node?.id || null);
-      setDeviceMode(['monitoring','controller','both'].includes(status.node?.device_mode) ? status.node.device_mode : 'both');
-      setAssignmentId(status.node?.monitor_aircon_id || status.aircon?.id || null);
-      setCustomAirconName(status.aircon?.name || '');
+        throw new Error('Use the current EcoTrack controller firmware before registration.');
+      setTargetBleDevice({ ...bleDev, deviceId: info.device_id, bleId, macAddress: bleId, isEcoTrackDevice: true });
+      const [status, profiles] = await Promise.all([
+        CloudHardware.registrationStatus(info), AcControllerService.getAllAircons(),
+      ]);
+      if (request !== bleScanRequest.current) {
+        void BleDeviceService.disconnectBle(bleId);
+        return;
+      }
+      const registeredNodeId = status.node?.id || null;
+      const previousAirconId = status.aircon?.id || status.node?.monitor_aircon_id;
+      const previousProfile = profiles.find(ac => ac.id === previousAirconId && (!ac.nodeId || ac.nodeId === registeredNodeId));
+      setAvailableAircons(profiles);
+      setRegistrationNodeId(registeredNodeId);
+      setAssignmentId(previousProfile?.id || null);
+      setCustomAirconName(previousProfile?.airconName || '');
       setFriendlyName(functionalDeviceText(status.node?.name || 'EcoTrack device'));
-      setSelectedRoomId(status.node?.room_id || registrationRoomId);
+      setSelectedRoomId(userType === 'staff' ? registrationRoomId : status.node?.room_id || registrationRoomId);
       setSelectedBrand(status.aircon?.brand || status.node?.brand || '');
       setSelectedAirconType(status.aircon?.aircon_type || 'Split Type (Inverter)');
-      if (status.aircon?.protocol_name) setDetectedRemoteInfo({ brand: status.aircon.brand || '', protocol: status.aircon.protocol_name });
-      setRegistrationNeedsPassword(status.requires_credentials === true || info.cloud_status === 'unconfigured' || info.cloud_status === 'error');
-      if (info.wifi_status === 'connected' && info.ip_address && info.wifi_ssid) {
+      if (status.aircon?.protocol_name && status.aircon.protocol_name !== 'UNKNOWN') {
+        setDetectedRemoteInfo({ brand: status.aircon.brand || '', protocol: status.aircon.protocol_name });
+      }
+      setRegistrationNeedsPassword(status.requires_credentials === true);
+      if (info.wifi_status === 'connected' && info.wifi_ssid && info.ip_address &&
+          /^(?:\d{1,3}\.){3}\d{1,3}$/.test(info.ip_address) && info.ip_address !== '0.0.0.0' &&
+          info.ip_address.split('.').every(part => Number(part) <= 255)) {
         setAssignedIp(info.ip_address);
         setSelectedWifiSsid(info.wifi_ssid);
         setAddStep('naming');
         return;
       }
       const saved = await BleDeviceService.getSavedWifiNetworks();
+      if (request !== bleScanRequest.current) return;
       setSavedWifiNetworks(saved);
-      if (saved.length > 0 && !selectedWifiSsid) {
-        setSelectedWifiSsid(saved[0].ssid);
-      }
+      if (saved.length > 0 && !selectedWifiSsid) setSelectedWifiSsid(saved[0].ssid);
       setAddStep('wifi');
-    } catch (e) {
-      setConnectError(e instanceof Error ? e.message : 'Unable to connect to device over Bluetooth.');
+    } catch (error) {
+      if (request !== bleScanRequest.current) return;
+      if (bleId) void BleDeviceService.disconnectBle(bleId);
+      setConnectError(error instanceof Error ? error.message : 'Unable to connect to the EcoTrack device.');
+      setAddStep('find');
     }
   };
 
@@ -666,7 +692,7 @@ export default function DevicesScreen() {
       if (request !== wifiSearch.current.id) return;
       if (forceSelectPhoneWifi && phone.isWifi && phone.ssid) setSelectedWifiSsid(phone.ssid);
       else if (showConnectionAlert && !phone.ssid) alertPhoneWifiUnavailable(phone);
-      const networks = await BleDeviceService.scanWifiNetworks(phone);
+      const networks = await BleDeviceService.scanWifiNetworks(phone, targetBleDevice?.bleId);
       if (request === wifiSearch.current.id) setDiscoveredWifiNetworks(networks);
     } catch (err) {
       console.warn('Wi-Fi scan failed:', err);
@@ -688,7 +714,7 @@ export default function DevicesScreen() {
       if (request !== reconfigWifiSearch.current.id) return;
       if (forceSelectPhoneWifi && phone.isWifi && phone.ssid) setReconfigSelectedSsid(phone.ssid);
       else if (showConnectionAlert && !phone.ssid) alertPhoneWifiUnavailable(phone);
-      const networks = await BleDeviceService.scanWifiNetworks(phone);
+      const networks = await BleDeviceService.scanWifiNetworks(phone, reconfigBleConnection.current || undefined);
       if (request === reconfigWifiSearch.current.id) setReconfigWifiNetworks(networks);
     } catch (err) {
       console.warn('Reconfig Wi-Fi scan failed:', err);
@@ -764,14 +790,17 @@ export default function DevicesScreen() {
     setConnectError(null);
     setAddStep('verifying');
     setVerifyStep(0);
+    const request = bleScanRequest.current;
 
     try {
       const result = await BleDeviceService.configureWifi(
         targetBleDevice?.bleId || '',
         targetSsid,
         wifiPassword,
-        (step) => setVerifyStep(step)
+        (step) => { if (request === bleScanRequest.current) setVerifyStep(step); },
+        targetBleDevice?.deviceId
       );
+      if (request !== bleScanRequest.current) return;
 
       if (result.success) {
         setConnectError(null);
@@ -796,6 +825,7 @@ export default function DevicesScreen() {
         );
       }
     } catch (e: any) {
+      if (request !== bleScanRequest.current) return;
       const errorMsg = e?.message || 'Wi-Fi connection failed. Please check the network password.';
       setConnectError(errorMsg);
       setAddStep('wifi');
@@ -811,7 +841,7 @@ export default function DevicesScreen() {
   };
 
   const handleSaveNewDevice = async () => {
-    if (remoteSniffRequest.current.listening) return;
+    if (registrationSavePending.current || remoteSniffRequest.current.listening) return;
     if (!friendlyName.trim()) {
       Alert.alert('Required Field', 'Please enter the AC device display name.');
       return;
@@ -826,6 +856,7 @@ export default function DevicesScreen() {
     }
 
     triggerHaptic();
+    registrationSavePending.current = true;
     try {
       setSavingDevice(true);
       const targetSsid = selectedWifiSsid.trim();
@@ -838,13 +869,12 @@ export default function DevicesScreen() {
       }
       const selectedProfile = availableAircons.find(ac => ac.id === assignmentId);
       const retainedProtocol = selectedProfile?.protocolName || selectedProfile?.protocol;
-      const sensorConfig=deviceMode==='controller' ? null : {temperature:true,rotation_rpm:true};
       const setup = {
-        device_mode:deviceMode,sensor_config:sensorConfig,
+        device_mode: 'controller' as const, sensor_config: null,
         controller_name: friendlyName.trim(), assignment_mode: assignmentId ? 'existing' as const : 'new' as const,
         aircon_id: assignmentId || undefined, asset_tag: !assignmentId ? customAirconName.trim() : undefined,
         aircon_name: !assignmentId ? customAirconName.trim() : undefined, room_id: selectedRoomId,
-        brand: effectiveBrand, aircon_type: selectedAirconType, protocol_name: deviceMode==='monitoring' ? undefined : detectedRemoteInfo?.protocol || retainedProtocol || 'UNKNOWN',
+        brand: effectiveBrand, aircon_type: selectedAirconType, protocol_name: detectedRemoteInfo?.protocol || retainedProtocol || 'UNKNOWN',
       };
       if (!targetBleDevice?.bleId) throw new Error('Reconnect Bluetooth to the selected device.');
       if (!assignmentId && !customAirconName.trim()) throw new Error('Enter an air conditioner name or choose an available profile.');
@@ -854,16 +884,18 @@ export default function DevicesScreen() {
       }
       const attemptedSetup = { ...setup, installation_attempt_id: installationAttempt.current.id };
       const created = await DeviceService.registerController(targetBleDevice.bleId, targetBleDevice.deviceId, attemptedSetup,
-        { ssid: targetSsid, pass: wifiPassword }, deviceMode==='monitoring' ? undefined : detectedRemoteInfo?.capture);
+        { ssid: targetSsid, pass: wifiPassword }, detectedRemoteInfo?.capture);
       await UserDeviceStorage.recordUserNode(userId, created.id);
       await UserDeviceStorage.recordUserNode(userEmail, created.id);
       setWifiPassword('');
       setNewlyCreatedDevice(created);
-      await loadDevices();
       setAddStep('success');
+      void loadDevices().catch(() => {});
+      await BleDeviceService.disconnectBle(targetBleDevice.bleId);
     } catch (e: any) {
       Alert.alert('Error', e.message || 'Failed to save new AC device.');
     } finally {
+      registrationSavePending.current = false;
       setSavingDevice(false);
     }
   };
@@ -1171,6 +1203,8 @@ export default function DevicesScreen() {
     setOptionsModalVisible(false);
     await loadDevices();
   };
+
+  const selectedBatteryStatus = batteryStatus(selectedDevice?.batteryState, selectedDevice?.status === 'connected');
 
   return (
     <LinearGradient
@@ -1493,7 +1527,7 @@ export default function DevicesScreen() {
                 <ThemedText style={[styles.modalTitle, isDark && styles.textWhite]}>
                   Register AC Device
                 </ThemedText>
-                <Pressable hitSlop={12} onPress={handleCloseAddModal}>
+                <Pressable hitSlop={12} onPress={handleCloseAddModal} disabled={savingDevice}>
                   <ThemedText style={styles.closeModalText}>Cancel</ThemedText>
                 </Pressable>
               </View>
@@ -1541,9 +1575,12 @@ export default function DevicesScreen() {
                       )}
                     </Pressable>
 
+                    {connectError && <View style={styles.errorBanner}>
+                      <ThemedText style={styles.errorText}>{connectError}</ThemedText>
+                    </View>}
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 6 }}>
                       <ThemedText style={[styles.inputLabel, isDark && styles.textSlateLight]}>
-                        Discovered Nodes ({discoveredDevices.length})
+                        EcoTrack Devices ({discoveredDevices.length})
                       </ThemedText>
                       <Pressable onPress={() => setIsManualNodeId(!isManualNodeId)} hitSlop={8}>
                         <ThemedText style={{ fontSize: 12, color: UiColors[effectiveTheme].emerald, fontWeight: '700' }}>
@@ -1559,7 +1596,7 @@ export default function DevicesScreen() {
                         </ThemedText>
                         <TextInput
                           style={[styles.inputField, isDark ? styles.inputFieldDark : styles.inputFieldLight]}
-                          placeholder="e.g. node-1, node-7, or device-01"
+                          placeholder="esp32s3-001122334455"
                           placeholderTextColor={UiColors[effectiveTheme].textMuted}
                           value={manualNodeIdInput}
                           onChangeText={setManualNodeIdInput}
@@ -1581,7 +1618,7 @@ export default function DevicesScreen() {
                       <View style={[styles.wizardCenterBox, { paddingVertical: 24, marginTop: 8 }]}>
                         <AppIcon name="bluetooth" size={32} color={UiColors[effectiveTheme].emerald} />
                         <ThemedText style={[styles.wizardTitle, { fontSize: 16, marginTop: 10 }, isDark && styles.textWhite]}>
-                          No BLE Nodes Detected
+                          No EcoTrack Devices Detected
                         </ThemedText>
                         <ThemedText style={[styles.wizardSubtitle, { textAlign: 'center', marginHorizontal: 12 }]}>
                           Power on the AC device and enable Bluetooth on your phone.
@@ -1671,12 +1708,12 @@ export default function DevicesScreen() {
                       </View>
                     )}
 
-                    {/* Connected phone Wi-Fi and known facility networks */}
+                    {/* Nearby Wi-Fi scanned by the AC device plus known networks */}
                     <View style={styles.inputGroup}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexShrink: 1, minWidth: 0 }}>
                           <ThemedText style={[styles.inputLabel, isDark && styles.textSlateLight, { marginBottom: 0 }]} numberOfLines={1}>
-                            Known Wi-Fi Networks
+                            Nearby Wi-Fi Networks
                           </ThemedText>
                           {scanningWifi ? (
                             <ActivityIndicator size="small" color={UiColors[effectiveTheme].emerald} style={{ transform: [{ scale: 0.8 }] }} />
@@ -1719,10 +1756,10 @@ export default function DevicesScreen() {
                           <ActivityIndicator size="small" color={UiColors[effectiveTheme].emerald} />
                           <View style={{ flex: 1, gap: 2 }}>
                             <ThemedText style={[styles.wifiScanningTitle, isDark ? styles.textWhite : { color: UiColors[effectiveTheme].text }]}>
-                              Checking phone Wi-Fi...
+                              Scanning for nearby Wi-Fi...
                             </ThemedText>
                             <ThemedText style={styles.wifiScanningSubtitle}>
-                              Reading the connected phone network and saved facility profiles
+                              Checking phone Wi-Fi and saved facility networks. Use a 2.4 GHz network.
                             </ThemedText>
                           </View>
                         </View>
@@ -1774,6 +1811,10 @@ export default function DevicesScreen() {
                                         <View style={styles.savedNetMiniBadge}>
                                           <ThemedText style={styles.savedNetMiniBadgeText}>Connected Phone Wi-Fi</ThemedText>
                                         </View>
+                                      ) : net.isNearby ? (
+                                        <View style={styles.savedNetMiniBadge}>
+                                          <ThemedText style={styles.savedNetMiniBadgeText}>Nearby</ThemedText>
+                                        </View>
                                       ) : net.isSaved ? (
                                         <View style={styles.savedNetMiniBadge}>
                                           <ThemedText style={styles.savedNetMiniBadgeText}>Saved</ThemedText>
@@ -1785,7 +1826,9 @@ export default function DevicesScreen() {
                                       )}
                                     </View>
                                     <ThemedText style={styles.wifiItemMeta}>
-                                      {net.isConnectedPhone ? `${net.frequency || 'Band unknown'} • AC Device requires 2.4 GHz` : 'Known network • Confirm availability and 2.4 GHz'}
+                                      {net.isNearby
+                                        ? `${net.signalStrength ?? '—'} dBm • ${net.frequency || 'Band unknown'}${net.frequency === '5 GHz' ? ' • needs 2.4 GHz' : ''}`
+                                        : net.isConnectedPhone ? `${net.frequency || 'Band unknown'} • AC Device requires 2.4 GHz` : 'Known network • Confirm availability and 2.4 GHz'}
                                     </ThemedText>
                                   </View>
                                 </View>
@@ -1812,10 +1855,10 @@ export default function DevicesScreen() {
                           </View>
                           <View style={{ flex: 1 }}>
                             <ThemedText style={[styles.wifiEmptyTitle, isDark && styles.textWhite]}>
-                              No connected or known Wi-Fi names found
+                              No Wi-Fi networks found yet
                             </ThemedText>
                             <ThemedText style={styles.wifiEmptySubtitle}>
-                              Connect your phone to Wi-Fi and tap &quot;Auto Search&quot;, or enter the network name below.
+                              Keep the AC device powered and nearby, then tap &quot;Auto Search&quot; again — or type the network name below.
                             </ThemedText>
                           </View>
                         </View>
@@ -2087,7 +2130,7 @@ export default function DevicesScreen() {
                         <Pressable accessibilityRole="radio" accessibilityState={{ selected: !assignmentId }} style={[styles.airconPill, isDark ? styles.airconPillDark : styles.airconPillLight, !assignmentId && styles.airconPillActive]} onPress={() => { if (assignmentId) { setAssignmentId(null); setCustomAirconName(''); } }}>
                           <ThemedText style={[styles.airconPillText, !assignmentId && { color: UiColors[effectiveTheme].onPrimary }]}>{!assignmentId ? '✓ ' : ''}Add custom air conditioner name</ThemedText>
                         </Pressable>
-                        {availableAircons.filter(ac=>deviceMode==='monitoring' || !ac.nodeId || ac.nodeId===registrationNodeId).map(ac => (
+                        {availableAircons.filter(ac => !ac.nodeId || ac.nodeId === registrationNodeId).map(ac => (
                           <Pressable key={ac.id} accessibilityRole="radio" accessibilityState={{ selected: assignmentId === ac.id }} style={[styles.airconPill, isDark ? styles.airconPillDark : styles.airconPillLight, assignmentId === ac.id && styles.airconPillActive]} onPress={() => {
                             resetRemoteDetection();
                             setAssignmentId(ac.id); setCustomAirconName(ac.airconName || 'Air conditioner');
@@ -2168,7 +2211,6 @@ export default function DevicesScreen() {
                       </View>
                     </View>
 
-                    {deviceMode!=='monitoring' && (
                     <View style={[styles.inputGroup, {
                       marginTop: 14, padding: 14, borderRadius: 14, borderWidth: 1,
                       backgroundColor: isDark ? '#062015' : UiColors[effectiveTheme].accentSurface,
@@ -2219,7 +2261,6 @@ export default function DevicesScreen() {
                         </View>
                       )}
                     </View>
-                    )}
 
                     {/* Air Conditioner Brand Input & Quick Presets (Custom Assign Form) */}
                     <View style={[styles.inputGroup, { marginTop: 14 }]}>
@@ -2754,19 +2795,42 @@ export default function DevicesScreen() {
                       {displayDeviceId(selectedDevice?.macAddress || selectedDevice?.deviceId || selectedDevice?.id)}
                     </ThemedText>
                   </View>
-                  {(selectedDevice?.deviceMode === 'monitoring' || selectedDevice?.deviceMode === 'both') && <>
-                    <View style={styles.infoRow}>
-                      <ThemedText style={styles.infoKey}>Temperature</ThemedText>
-                      <ThemedText style={[styles.infoVal, isDark && styles.textWhite]}>{typeof selectedDevice?.temp === 'number' && Number.isFinite(selectedDevice.temp) ? formatTemperatureDisplay(selectedDevice.temp) : 'Unavailable'}</ThemedText>
-                    </View>
-                  </>}
                   <View style={styles.infoRow}>
                     <ThemedText style={styles.infoKey}>Battery Level</ThemedText>
-                    <ThemedText style={[styles.infoVal, isDark && styles.textWhite]}>
-                      {formatBatteryPercent(selectedDevice?.battery)}
-                      {batteryStatus(selectedDevice?.batteryState, selectedDevice?.status === 'connected') ? ` · ${batteryStatus(selectedDevice?.batteryState, selectedDevice?.status === 'connected')}` : ''}
-                    </ThemedText>
+                    <View style={styles.batteryValue}>
+                      {selectedBatteryStatus === 'Charging' && <AppIcon name="battery-charging" size={17} color={UiColors[effectiveTheme].success} />}
+                      <ThemedText style={[styles.infoVal, styles.batteryValueText, isDark && styles.textWhite]}>
+                        {formatBatteryPercent(selectedDevice?.battery)}
+                        {selectedBatteryStatus ? ` · ${selectedBatteryStatus}` : ''}
+                      </ThemedText>
+                    </View>
                   </View>
+                  {userType === 'admin' && selectedDevice?.batteryState?.powerMode && (
+                    <View style={styles.infoRow}>
+                      <ThemedText style={styles.infoKey}>
+                        {selectedDevice.batteryState.powerMode === 'standby' ? 'Connected standby' : 'Device awake'}
+                      </ThemedText>
+                      <Pressable accessibilityRole="button"
+                        disabled={powerCommandPending || selectedDevice.status !== 'connected'}
+                        onPress={async () => {
+                          if (powerCommandPending) return;
+                          const mode = selectedDevice.batteryState?.powerMode === 'standby' ? 'awake' : 'standby';
+                          setPowerCommandPending(true);
+                          try {
+                            const response = await CloudHardware.request(selectedDevice.id, 'configure', { device_power_mode: mode });
+                            if (response.device_power_mode !== mode) throw new Error('The device did not confirm the power change.');
+                          } catch (error) {
+                            Alert.alert('Device power', error instanceof Error ? error.message : 'Command failed.');
+                          } finally {
+                            setPowerCommandPending(false);
+                          }
+                        }}>
+                        <ThemedText style={styles.infoVal}>
+                          {powerCommandPending ? 'Sending…' : selectedDevice.batteryState.powerMode === 'standby' ? 'Wake' : 'Standby'}
+                        </ThemedText>
+                      </Pressable>
+                    </View>
+                  )}
                   <View style={styles.infoRow}>
                     <ThemedText style={styles.infoKey}>Connection Latency</ThemedText>
                     <ThemedText style={[styles.infoVal, isDark && styles.textWhite]}>
@@ -3193,7 +3257,7 @@ export default function DevicesScreen() {
                       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, flexShrink: 1, minWidth: 0 }}>
                           <ThemedText style={[styles.inputLabel, isDark && styles.textSlateLight, { marginBottom: 0 }]} numberOfLines={1}>
-                            Known Wi-Fi Networks
+                            Nearby Wi-Fi Networks
                           </ThemedText>
                           {reconfigScanningWifi ? (
                             <ActivityIndicator size="small" color={UiColors[effectiveTheme].emerald} style={{ transform: [{ scale: 0.8 }] }} />
@@ -3236,10 +3300,10 @@ export default function DevicesScreen() {
                           <ActivityIndicator size="small" color={UiColors[effectiveTheme].emerald} />
                           <View style={{ flex: 1, gap: 2 }}>
                             <ThemedText style={[styles.wifiScanningTitle, isDark ? styles.textWhite : { color: UiColors[effectiveTheme].text }]}>
-                              Checking phone Wi-Fi...
+                              Scanning for nearby Wi-Fi...
                             </ThemedText>
                             <ThemedText style={styles.wifiScanningSubtitle}>
-                              Reading the connected phone network and saved facility profiles
+                              Checking phone Wi-Fi and saved facility networks. Use a 2.4 GHz network.
                             </ThemedText>
                           </View>
                         </View>
@@ -3291,6 +3355,10 @@ export default function DevicesScreen() {
                                         <View style={styles.savedNetMiniBadge}>
                                           <ThemedText style={styles.savedNetMiniBadgeText}>Connected Phone Wi-Fi</ThemedText>
                                         </View>
+                                      ) : net.isNearby ? (
+                                        <View style={styles.savedNetMiniBadge}>
+                                          <ThemedText style={styles.savedNetMiniBadgeText}>Nearby</ThemedText>
+                                        </View>
                                       ) : net.isSaved ? (
                                         <View style={styles.savedNetMiniBadge}>
                                           <ThemedText style={styles.savedNetMiniBadgeText}>Saved</ThemedText>
@@ -3302,7 +3370,9 @@ export default function DevicesScreen() {
                                       )}
                                     </View>
                                     <ThemedText style={styles.wifiItemMeta}>
-                                      {net.isConnectedPhone ? `${net.frequency || 'Band unknown'} • AC Device requires 2.4 GHz` : 'Known network • Confirm availability and 2.4 GHz'}
+                                      {net.isNearby
+                                        ? `${net.signalStrength ?? '—'} dBm • ${net.frequency || 'Band unknown'}${net.frequency === '5 GHz' ? ' • needs 2.4 GHz' : ''}`
+                                        : net.isConnectedPhone ? `${net.frequency || 'Band unknown'} • AC Device requires 2.4 GHz` : 'Known network • Confirm availability and 2.4 GHz'}
                                     </ThemedText>
                                   </View>
                                 </View>
@@ -3329,10 +3399,10 @@ export default function DevicesScreen() {
                           </View>
                           <View style={{ flex: 1 }}>
                             <ThemedText style={[styles.wifiEmptyTitle, isDark && styles.textWhite]}>
-                              No connected or known Wi-Fi names found
+                              No Wi-Fi networks found yet
                             </ThemedText>
                             <ThemedText style={styles.wifiEmptySubtitle}>
-                              Connect your phone to Wi-Fi and tap &quot;Auto Search&quot;, or enter the network name below.
+                              Keep the AC device powered and nearby, then tap &quot;Auto Search&quot; again — or type the network name below.
                             </ThemedText>
                           </View>
                         </View>
@@ -5027,6 +5097,8 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     textAlign: 'right',
     lineHeight: 18,
   },
+  batteryValue: { flex: 1, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 5 },
+  batteryValueText: { flex: 0, flexShrink: 1 },
   testResultBox: {
     padding: 12,
     borderRadius: 14,
@@ -5498,3 +5570,5 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
   },
 });
 const themedStyles = { light: createStyles(UiColors.light), dark: createStyles(UiColors.dark) };
+
+

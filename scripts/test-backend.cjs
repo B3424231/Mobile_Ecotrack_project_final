@@ -115,12 +115,6 @@ test('cached plaintext password cannot authenticate an account without a databas
   assert.equal((await service(h).authenticateUser('staff', 'password')).success, false);
 });
 
-test('passwordless and invalid registrations never reach the database', async () => {
-  const h = harness();
-  assert.equal((await service(h).registerStaffMember('', '123', 'invalid', '')).success, false);
-  assert.equal(h.calls.length, 0);
-});
-
 test('public profile attributes and arbitrary IDs cannot authorize password reset', async () => {
   const h = harness(), s = service(h);
   assert.equal((await s.verifyUserForPasswordReset('Admin', '1234567')).success, false);

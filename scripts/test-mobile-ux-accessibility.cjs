@@ -9,7 +9,7 @@ let theme = 'light', navigated = [];
 const element = (type, props, ...children) => ({type, props:props || {}, children: children.length ? children.flat(Infinity) : [props?.children].flat(Infinity)});
 const React = {createElement:element,useState:initial=>[typeof initial==='function'?initial():initial,()=>{}],useEffect(){},useMemo:fn=>fn()};
 const flatten = styles => Object.assign({}, ...[styles].flat(Infinity).filter(Boolean));
-const Web = {View:'View',Pressable:'Pressable',ScrollView:'ScrollView',Platform:{OS:'android',select:value=>value.android || value.default},StyleSheet:{create:value=>value,flatten,absoluteFill:{}},Animated:{View:'AnimatedView'}};
+const Web = {View:'View',Pressable:'Pressable',ScrollView:'ScrollView',Platform:{OS:'android',select:value=>value.android || value.default},Dimensions:{get:()=>({width:390,height:844})},StyleSheet:{create:value=>value,flatten,absoluteFill:{}},Animated:{View:'AnimatedView'}};
 const cache = new Map();
 function load(relative) {
   const file = path.join(root,relative); if(cache.has(file)) return cache.get(file).exports;

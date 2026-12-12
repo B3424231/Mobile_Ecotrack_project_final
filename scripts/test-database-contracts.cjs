@@ -15,8 +15,10 @@ const fixture = `
 create role anon nologin;
 create role authenticated nologin;
 create role service_role nologin bypassrls;
+create role authenticator nologin;
 create schema auth;
-create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',raw_app_meta_data jsonb default '{}');
+create table auth.users(id uuid primary key,email text,role text default 'authenticated',email_confirmed_at timestamptz,raw_user_meta_data jsonb default '{}',raw_app_meta_data jsonb default '{}');
+create table auth.audit_log_entries(id uuid primary key default gen_random_uuid(),payload jsonb,created_at timestamptz default now());
 create table auth.sessions(id uuid primary key,user_id uuid,created_at timestamptz);
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
 create function auth.role() returns text language sql stable as $$ select current_setting('request.jwt.claim.role',true) $$;
@@ -78,13 +80,13 @@ async function owner(sql,params=[]) {
   await db.exec('reset role');
   return db.query(sql,params);
 }
-async function asUser(id,sql,params=[]) {
+async function asUser(id,sql,params=[],role=id?'authenticated':'anon') {
   await db.exec('reset role');
   if(id)await db.query("insert into auth.sessions(id,user_id,created_at) values($1,$1,clock_timestamp()+interval '1 hour') on conflict do nothing",[id]);
   await db.query("select set_config('request.jwt.claim.sub',$1,false)",[id||'']);
-  await db.query("select set_config('request.jwt.claim.role',$1,false)",[id?'authenticated':'anon']);
+  await db.query("select set_config('request.jwt.claim.role',$1,false)",[role]);
   await db.query("select set_config('request.jwt.claim.iat',$1,false)",[String(Math.floor(Date.now()/1000)+2)]);
-  await db.exec(id ? 'set role authenticated' : 'set role anon');
+  await db.exec(`set role ${role}`);
   return db.query(sql,params);
 }
 async function rpc(id,name,args=[],casts=[]) {
@@ -106,6 +108,117 @@ before(async()=>{
   await owner('update public.administrators set auth_user_id=$1::uuid where id=$2',[admin,'a1']);
 });
 after(async()=>{ await db?.close(); });
+
+test('new verified admins are isolated from campus APIs and invitations bind a single email to the issuing workspace', async () => {
+  const campus = '00000000-0000-4000-8000-000000000001';
+  const newRole = 'ecotrack_workspace_admin';
+  const [a, b, invited, invitedCampus] = [10,11,12,13].map(n => ({
+    id: `10000000-0000-4000-8000-${String(n).padStart(12,'0')}`,
+    profile: `admin_${String(n).padStart(32,'0')}`, email: `workspace-${n}@example.test`
+  }));
+  const reserve = async (account, name, hash = null) => (await owner(
+    "select public.ecotrack_reserve_workspace_admin($1,'Same name',$2,$3,$4) as result",
+    [account.profile, account.email, name, hash])).rows[0].result.role;
+  const link = (account, role) => owner(
+    "insert into auth.users(id,email,role,raw_app_meta_data) values ($1,$2,$3,jsonb_build_object('ecotrack_profile_id',$4::text,'ecotrack_account_type','workspace-admin','ecotrack_verify_email',true))",
+    [account.id, account.email, role, account.profile]);
+  const login = async (account, role = newRole) => (await asUser(account.id,
+    'select public.ecotrack_workspace_profile() as profile',[],role)).rows[0].profile;
+  const confirm = account => owner('update auth.users set email_confirmed_at=clock_timestamp() where id=$1',[account.id]);
+  const invite = async (issuer, recipient, role) => {
+    const result = await asUser(issuer,'select public.ecotrack_create_workspace_invite($1) as code',[recipient],role);
+    const code = result.rows[0].code;
+    assert.match(code,/^[a-f0-9]{64}$/);
+    return require('node:crypto').createHash('sha256').update(code).digest('hex');
+  };
+
+  assert.equal((await rpc(admin,'ecotrack_workspace_profile')).workspaceId,campus);
+  await owner('update auth.users set email_confirmed_at=clock_timestamp() where id=$1',[admin]);
+  for (const account of [a,b]) {
+    assert.equal(await reserve(account,'Same workspace name'),newRole);
+    await link(account,newRole);
+    await assert.rejects(login(account),/Active administrator account required/);
+    await confirm(account);
+  }
+  const profileA = await login(a), profileB = await login(b);
+  assert.equal(profileA.authUserId,a.id);
+  assert.equal(profileA.email,a.email);
+  assert.equal(profileA.isolatedWorkspace,true);
+  assert.notEqual(profileA.workspaceId,profileB.workspaceId);
+  assert.notEqual(profileA.workspaceId,campus);
+  await assert.rejects(asUser(a.id,'select * from public.rooms',[],newRole),/permission denied/);
+  await assert.rejects(asUser(a.id,'select * from public.ecotrack_list_activity()',[],newRole),/permission denied/);
+  await assert.rejects(asUser(a.id,"select public.ecotrack_admin_verification_candidate($1)",[b.email],newRole),/permission denied/);
+  await assert.rejects(asUser(a.id,"select * from ecotrack_private.workspace_administrators",[],newRole),/permission denied/);
+  assert.equal(await rpc(a.id,'ecotrack_is_admin'),false);
+  assert.ok((await asUser(admin,'select id from public.rooms')).rows.length);
+
+  const invitation = await invite(a.id,invited.email,newRole);
+  await assert.rejects(reserve({...invited,email:'wrong@example.test'},null,invitation),/Invitation is invalid/);
+  assert.equal(await reserve(invited,null,invitation),newRole);
+  await assert.rejects(link(invited,'authenticated'),/Invalid administrator workspace role/);
+  await link(invited,newRole);
+  await confirm(invited);
+  assert.equal((await login(invited)).workspaceId,profileA.workspaceId);
+  await assert.rejects(reserve(invited,null,invitation),/Invitation is invalid/);
+
+  const campusInvite = await invite(admin,invitedCampus.email,'authenticated');
+  assert.equal(await reserve(invitedCampus,null,campusInvite),'authenticated');
+  await link(invitedCampus,'authenticated');
+  await assert.rejects(login(invitedCampus,'authenticated'),/Active administrator account required/);
+  await confirm(invitedCampus);
+  assert.equal((await login(invitedCampus,'authenticated')).workspaceId,campus);
+  assert.equal(await rpc(invitedCampus.id,'ecotrack_is_admin'),true);
+  await assert.rejects(rpc(alice,'ecotrack_create_workspace_invite',[invited.email]),/Active administrator account required/);
+  assert.equal((await owner("select count(*)::int n from public.administrators where email in ($1,$2,$3)",[a.email,b.email,invited.email])).rows[0].n,0);
+
+  const pending = {profile:'admin_'+'f'.repeat(32),email:'expired-invite@example.test'};
+  const expired = await invite(b.id,pending.email,newRole);
+  await owner("update ecotrack_private.administrator_workspace_invites set expires_at=now()-interval '1 hour' where code_hash=$1",[expired]);
+  await assert.rejects(reserve(pending,null,expired),/Invitation is invalid/);
+  const disabled = await invite(b.id,pending.email,newRole);
+  await owner('update ecotrack_private.workspace_administrators set is_active=false where auth_user_id=$1',[b.id]);
+  await assert.rejects(reserve(pending,null,disabled),/Invitation is invalid/);
+  await assert.rejects(login(b),/Active administrator account required/);
+});
+
+test('pending staff cannot access protected data or complete activation directly', async () => {
+  await owner("update public.staff set onboarding_required=true where id='s1'");
+  try {
+    assert.equal(await rpc(alice,'ecotrack_staff_id'),null);
+    assert.equal((await asUser(alice,"select id from public.rooms where id='r1'")).rows.length,0);
+    assert.equal(await rpc(bob,'ecotrack_staff_id'),'s2');
+    await assert.rejects(rpc(alice,'ecotrack_complete_staff_onboarding',[alice],['uuid']),/permission denied/);
+    assert.equal((await owner('select public.ecotrack_complete_staff_onboarding($1) as completed',[alice])).rows[0].completed,false);
+    await owner('update auth.users set email_confirmed_at=clock_timestamp() where id=$1',[alice]);
+    await owner("update auth.sessions set created_at=clock_timestamp()-interval '1 minute' where user_id=$1",[alice]);
+    assert.equal((await owner('select public.ecotrack_complete_staff_onboarding($1) as completed',[alice])).rows[0].completed,true);
+    assert.equal(await rpc(alice,'ecotrack_staff_id'),null);
+    await owner("update auth.sessions set created_at=clock_timestamp()+interval '1 minute' where user_id=$1",[alice]);
+    assert.equal(await rpc(alice,'ecotrack_staff_id'),'s1');
+    assert.equal((await owner('select public.ecotrack_complete_staff_onboarding($1) as completed',[alice])).rows[0].completed,false);
+  } finally {
+    await owner("update public.staff set onboarding_required=false, auth_valid_after='-infinity' where id='s1'");
+  }
+});
+
+test('activity audit is administrator-only and links maintenance notifications without duplicate delivery', async () => {
+  const record = 'audit-test-maintenance';
+  await owner("select set_config('request.jwt.claim.sub',$1,false)",[admin]);
+  await owner("insert into public.maintenance_reports(id,staff_id,staff_name,status) values ($1,'s1','Alice','Pending')",[record]);
+  await owner("insert into auth.audit_log_entries(payload) values (jsonb_build_object('actor_id',$1::text,'action','logout'))",[alice]);
+  const read = (id, query) => asUser(id,'select * from public.ecotrack_list_activity($1)',[query]);
+  await assert.rejects(read(alice,record),/Administrator required/);
+  await assert.rejects(asUser(admin,'delete from ecotrack_private.activity_audit'),/permission denied/);
+  const results = (await read(admin,record)).rows;
+  assert.ok(results.some(row=>row.module==='Maintenance' && row.actor_id===admin && row.action==='insert'));
+  const events=(await owner('select event_key from public.mobile_notifications where related_report_id=$1',[record])).rows;
+  assert.equal(events.length,1);
+  assert.ok(results.some(row=>row.module==='Notifications' && row.notification_event_key===events[0].event_key));
+  assert.ok((await read(admin,'logout')).rows.some(row=>row.module==='Authentication' && row.actor_id===alice && row.actor_role==='Staff'));
+  await owner('delete from public.mobile_notifications where related_report_id=$1',[record]);
+  await owner('delete from public.maintenance_reports where id=$1',[record]);
+});
 
 test('profile identity comes from Auth and plaintext credentials are unreadable',async()=>{
   const profile=await rpc(alice,'ecotrack_my_profile');

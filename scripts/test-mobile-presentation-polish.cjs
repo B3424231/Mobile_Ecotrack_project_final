@@ -16,31 +16,29 @@ const Details = visualContext.exports.load('src/components/sensor-detail-sheet.t
 const fixture = { id: 'n1', name: 'Room device', deviceMode: 'both', connectionState: 'online', battery: '85%', ventTemp: '24.5 °C', rotation_rpm: 75.5, rotation_quality: 'ok', associatedAc: 'UNWANTED_MODEL_SENTINEL', acType: 'UNWANTED_TYPE_SENTINEL', setpoint: 16, powerSetting: 'on', operatingMode: 'cool', fanMode: 'auto', specialFunctions: ['Vertical swing', 'Horizontal swing', 'Display', 'Turbo'] };
 const render = (Component, item) => SSR.renderToStaticMarkup(React.createElement(Component, { controller: item, visible: true, onPress() {}, onClose() {}, slideAnim: new Web.Animated.Value(0) }));
 
-test('cards and detail modals replace special functions with Aircon state and omit the removed standalone panels', () => {
+test('cards and detail sheets show AC settings and omit legacy sensor fields', () => {
   for (const theme of ['light', 'dark']) {
     visualContext.exports.setTheme(theme);
     for (const deviceMode of ['monitoring', 'both', 'controller']) for (const Component of [Card, Details]) {
-      const html = render(Component, { ...fixture, deviceMode });
-      assert.doesNotMatch(html, /Target setpoint|UNWANTED_MODEL_SENTINEL|UNWANTED_TYPE_SENTINEL|>Power<|>Mode<|>Fan<|Operating mode|Blower fan|Horizontal swing|>Display</);
-      assert.doesNotMatch(html, /Special functions|Vertical swing|Turbo/);
-      assert.match(html, /Aircon state/);
-      assert.match(html, /Not reported/);
+      const html = render(Component, { ...fixture, deviceMode, settingsSnapshot: { reported_state: { mode: 'cool' } } });
+      assert.match(html, /Operating mode/);
+      assert.match(html, />Cold</);
+      assert.match(html, /Temperature setpoint/);
+      assert.match(html, /16.0 °C/);
+      assert.match(html, /Fan setting/);
       assert.match(html, /Maintenance Checklist/);
-      if (deviceMode !== 'controller') { assert.match(html, /Air pressure/); assert.match(html, /75.5 RPM/); assert.match(html, /24.5 °C/); }
-      else assert.doesNotMatch(html, /75.5 RPM|Air pressure/);
-      assert.doesNotMatch(html, /Rotation speed|75.5 Pa|75.5 kPa/);
+      assert.doesNotMatch(html, /Target setpoint|UNWANTED_MODEL_SENTINEL|UNWANTED_TYPE_SENTINEL|Special functions|Vertical swing|Turbo/);
+      assert.doesNotMatch(html, /Air pressure|75.5 RPM|24.5 °C|Rotation speed|75.5 Pa|75.5 kPa/);
     }
   }
 });
 
-test('Aircon state displays only observed operating-mode labels and explicit observed Off', () => {
-  const modes = [['cool', 'Cold'], ['fan', 'Fan Only'], ['fan_only', 'Fan Only'], ['heat', 'Heat']];
+test('Aircon mode displays only observed operating modes', () => {
+  const modes = [['cool', 'Cold'], ['fan', 'Fan Only'], ['fan_only', 'Fan Only'], ['heat', 'Heat'], ['auto', 'Auto'], ['dry', 'Dry'], ['off', 'Off']];
   const states = modes.flatMap(([mode, label]) => [
     [{ reported_state: { power: true, mode, temp: 22, fan: 'high' }, reported_at: '2026-10-11T08:00:00Z' }, label],
     [{ observed_remote_state: { power: true, mode, temp: 22, fan: 'high' }, observed_remote_at: '2026-10-11T08:00:00Z' }, label],
   ]);
-  states.push([{ reported_state: { power: false, mode: 'cool' } }, 'Off']);
-  states.push([{ observed_remote_state: { power: false, mode: 'heat' } }, 'Off']);
   for (const [settingsSnapshot, label] of states) for (const Component of [Card, Details]) {
     const item = { ...fixture, settingsSnapshot };
     const before = JSON.stringify(item);
@@ -64,10 +62,9 @@ test('observations alone determine mode while newer requests and configured defa
       reported_state: { power: true, mode: 'fan' }, reported_at: '2026-10-11T08:01:00Z',
     } });
     assert.match(latest, />Fan Only</); assert.doesNotMatch(latest, />Heat</);
-    for (const settingsSnapshot of [undefined, {}, { desired_state: { power: false, mode: 'cool' } }, { configured_state: { power: false, mode: 'heat' } }, { observed_remote_state: { turbo: true, swing: true } }, { reported_state: { power: true, temp: 15, fan: 'high' } }, { reported_state: { mode: 'unsupported' } }, { reported_state: { power: true, mode: 'auto' } }, { observed_remote_state: { power: true, mode: 'dry' } }]) {
+    for (const settingsSnapshot of [undefined, {}, { desired_state: { power: false, mode: 'cool' } }, { configured_state: { power: false, mode: 'heat' } }, { observed_remote_state: { turbo: true, swing: true } }, { reported_state: { power: true, temp: 15, fan: 'high' } }, { reported_state: { mode: 'unsupported' } }]) {
       const noState = render(Component, { ...fixture, settingsSnapshot, powerSetting: 'off', operatingMode: 'cool', setpoint: 16, connectionState: 'offline', rotation_rpm: 1000 });
-      assert.match(noState, /Not reported/);
-      assert.doesNotMatch(noState, />Cold<|>Fan Only<|>Heat<|>Off<|>Auto<|>Dry<|15.0 °C|HIGH FAN/);
+      assert.match(noState, />Operating mode<\/div><div[^>]*>Not reported</);
     }
   }
 });
@@ -80,24 +77,17 @@ test('phone routes and UI components expose no AC command actions while device s
   }
   assert.match(fs.readFileSync('src/app/explore.tsx', 'utf8'), /<Redirect href="\/"/);
   assert.match(fs.readFileSync('src/app/devices.tsx', 'utf8'), /DeviceService\.registerController\(/);
-  const picker = fs.readFileSync('src/components/ac-device-type-picker.tsx', 'utf8');
-  assert.match(picker, /value:'monitoring',label:'Monitoring Only'/);
-  assert.match(picker, /value:'both',label:'Monitoring and Controlling'/);
-  assert.doesNotMatch(picker, /label:'Control Only'/);
+  assert.doesNotMatch(fs.readFileSync('src/components/floating-navbar.tsx', 'utf8'), /AC Remote Controls|['"]\/explore['"]/);
 });
 
-test('requested Air pressure presentation retains measured RPM and truthful missing states', () => {
+test('phone cards omit retired pressure fields while keeping unavailable setpoints explicit', () => {
   for (const Component of [Card, Details]) {
-    assert.match(render(Component, { ...fixture, rotation_rpm: 0 }), /0.0 RPM/);
-    const missing = render(Component, { ...fixture, rotation_rpm: null, ventTemp: undefined });
-    assert.match(missing, /Air pressure/);
+    assert.doesNotMatch(render(Component, { ...fixture, rotation_rpm: 0 }), /0.0 RPM|Air pressure/);
+    const missing = render(Component, { ...fixture, rotation_rpm: null, ventTemp: undefined, setpoint: undefined });
     assert.match(missing, /Unavailable/);
     assert.doesNotMatch(missing, /0.0 RPM/);
     assert.doesNotMatch(render(Component, { ...fixture, specialFunctions: ['Horizontal swing', 'Display'] }), /Horizontal swing|>Display</);
   }
-  const index = fs.readFileSync('src/app/index.tsx', 'utf8');
-  assert.match(index, /Assigned AC Device/);
-  assert.doesNotMatch(index, /ASSIGNED AC CONTROLLER DEVICES/);
 });
 
 const profileText = fs.readFileSync('src/app/profile.tsx', 'utf8');

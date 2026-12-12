@@ -1026,7 +1026,6 @@ async function afterLocalSignOut<T extends { success: boolean; error?: string }>
   return operation();
 }
 export const authenticateUser = (...args: Parameters<typeof accountAuth.authenticateUser>) => afterLocalSignOut(() => accountAuth.authenticateUser(...args));
-export const registerStaffMember = (...args: Parameters<typeof accountAuth.registerStaffMember>) => afterLocalSignOut(() => accountAuth.registerStaffMember(...args));
 export const verifyUserForPasswordReset = (...args: Parameters<typeof accountAuth.verifyUserForPasswordReset>) => afterLocalSignOut(() => accountAuth.verifyUserForPasswordReset(...args));
 export const requestPasswordRecovery = accountAuth.requestPasswordRecovery;
 export const resetUserPassword = accountAuth.resetUserPassword;

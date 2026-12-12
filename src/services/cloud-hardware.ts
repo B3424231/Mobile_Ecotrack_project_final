@@ -154,17 +154,20 @@ export const CloudHardware = {
   async registrationStatus(info: ControllerInfo): Promise<any> {
     if (!/^esp32s3-[a-f0-9]{12}$/.test(info.device_id) || info.cloud_protocol !== 1)
       throw new Error('Use the current EcoTrack cloud AC device sketch before registering this device.');
-    return hardwareRpc('ecotrack_controller_registration_status', { p_device_id: info.device_id });
+    const status = await hardwareRpc('ecotrack_controller_registration_status', { p_device_id: info.device_id });
+    const requiresCredentials = status.requires_credentials === true || info.cloud_status === 'unconfigured' ||
+      (!!info.node_id && info.node_id !== status.node?.id) ||
+      (info.cloud_status === 'error' && /auth|credential|reprovision|registration|token/i.test(info.error || ''));
+    return { ...status, requires_credentials: requiresCredentials };
   },
   async register(info: ControllerInfo, setup: ControllerAssignment, credentials: { ssid: string; pass: string },
     provision: (payload: Record<string, unknown>, cloud: boolean) => Promise<ControllerInfo>, capture?: IrCapture): Promise<any> {
+    const expectedDeviceId = info.device_id;
     const recorded = setup.device_mode !== 'monitoring' && capture ? normalizeIrCapture(capture) : undefined;
     const checked = await hardwareRpc(setup.device_mode ? 'ecotrack_validate_ac_device_assignment' : 'ecotrack_validate_controller_assignment', { p_device_id: info.device_id, p_setup: setup });
     if (checked.valid !== true) throw new Error('AC assignment could not be validated.');
     const status = await this.registrationStatus(info);
-    const refresh = status.requires_credentials === true || info.cloud_status === 'unconfigured' ||
-      (!!info.node_id && info.node_id !== status.node?.id) ||
-      (info.cloud_status === 'error' && /auth|credential|reprovision|registration|token/i.test(info.error || ''));
+    const refresh = status.requires_credentials === true;
     let nodeId = status.node?.id;
     if (refresh) {
       validateWifi(credentials.ssid, credentials.pass);
@@ -177,6 +180,8 @@ export const CloudHardware = {
           supabase_key: SUPABASE_ANON_KEY, device_token: prepared.device_token }, true);
       } finally { delete prepared.device_token; }
     }
+    if (info.device_id !== expectedDeviceId || info.cloud_protocol !== 1 ||
+        (info.node_id && info.node_id !== nodeId)) throw new Error('The cloud receipt belongs to a different EcoTrack controller.');
     if (!nodeId || info.cloud_status !== 'verified') throw new Error('The device has not verified its cloud connection. Keep it awake and retry.');
     const cloud = await this.get(nodeId);
     if (cloud.device_id !== info.device_id || connectionStatus(cloud) !== 'online')
@@ -219,6 +224,10 @@ export const CloudHardware = {
       // A transport timeout cannot prove that the server did not enqueue this ID.
       const queued = await readWithTimeout(() => kind === 'ping'
         ? hardwareRpc('ecotrack_ping_controller', { p_node_id: nodeId, p_request_id: id })
+        : kind === 'configure' && typeof payload.device_power_mode === 'string'
+          ? hardwareRpc('ecotrack_controller_power_mode', {
+            p_node_id: nodeId, p_mode: payload.device_power_mode, p_request_id: id,
+          })
         : hardwareRpc('ecotrack_cloud_request', {
           p_node_id: nodeId, p_kind: kind, p_payload: payload, p_request_id: id,
         }), queueTimeout);

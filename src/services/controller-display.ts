@@ -4,10 +4,17 @@ import { batteryStatus, type BatteryObservation } from './battery-state';
 
 /** Operation-mode setting; physical power feedback is displayed separately. */
 export function airconStateReading(item: AcControllerData): string {
-  const { state } = selectSettings(item.settingsSnapshot || null);
+  const snapshot = item.settingsSnapshot;
+  const { state } = selectSettings({
+    reported_state: snapshot?.reported_state,
+    reported_at: snapshot?.reported_at,
+    observed_remote_state: snapshot?.observed_remote_state,
+    observed_remote_at: snapshot?.observed_remote_at,
+    observed_remote_field_at: snapshot?.observed_remote_field_at,
+  });
   const normalize = (value: unknown) => typeof value === 'string' ? value.trim().toLowerCase().replace(/[ -]+/g, '_') : '';
   const labels: Record<string, string> = { cool: 'Cold', fan: 'Fan Only', fan_only: 'Fan Only', heat: 'Heat', dry: 'Dry', auto: 'Auto', off: 'Off' };
-  return labels[normalize(state?.mode)] || labels[normalize(item.operatingMode)] || 'Not reported';
+  return labels[normalize(state?.mode)] || 'Not reported';
 }
 
 export function fanSettingReading(item: AcControllerData): string {

@@ -1,6 +1,8 @@
+import { AVATAR_DEFAULT, AVATAR_MALE, AVATAR_FEMALE } from '@/constants/layout';
 import { Colors as UiColors, type AppColors, Colors, Spacing } from '@/constants/theme';
-import { useState } from 'react';
-import { StyleSheet, View, ScrollView, Pressable, Animated, Dimensions, useColorScheme, Platform, TextInput, Modal, Switch, Alert, ActivityIndicator } from 'react-native';
+import { useEffect, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
+import { StyleSheet, View, ScrollView, Pressable, Animated, useColorScheme, Platform, TextInput, Modal, Switch, Alert, ActivityIndicator } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
@@ -17,12 +19,7 @@ import { LocationIcon } from '@/components/location-icon';
 import { AppIcon } from '@/components/app-icon';
 import { ICON_EDIT, ICON_SETTINGS, ICON_EYE, ICON_EYE_OFF } from '@/constants/custom-icons';
 
-const SCREEN_WIDTH = Dimensions.get('window').width;
-const SIDEBAR_WIDTH = Math.min(SCREEN_WIDTH * 0.85, 340);
 
-const AVATAR_DEFAULT = require('@/assets/images/avatar_default.png');
-const AVATAR_MALE = require('@/assets/images/avatar_male.png');
-const AVATAR_FEMALE = require('@/assets/images/avatar_female.png');
 
 // 2D line-art stroke pencil and settings SVG icons
 const ICON_PENCIL_2D = ICON_EDIT;
@@ -34,8 +31,9 @@ import { updateStaffProfile, uploadImageToSupabase, changeUserPassword, requestU
 type ProfileField = 'fullName' | 'phone' | 'email' | 'role';
 
 export default function ProfileScreen() {
+  const { openSettings } = useLocalSearchParams<{ openSettings?: string }>();
   const { logout, userName, userRole, userPhone, userAssignment, userAvatar, userCustomPhotoUri, updateUserProfile, userId, userEmail, userType } = useAuth();
-  const { settings, effectiveTheme, colors, updateSetting, saveAllSettings, resetDefaults, clearLocalCache, triggerHaptic } = useSettings();
+  const { settings, effectiveTheme, colors, updateSetting, saveAllSettings, resetDefaults, triggerHaptic } = useSettings();
   const styles = themedStyles[effectiveTheme];
   const theme = effectiveTheme;
   const isDark = effectiveTheme === 'dark';
@@ -44,10 +42,12 @@ export default function ProfileScreen() {
 
   // Functional System Settings States
   const [settingsModalVisible, setSettingsModalVisible] = useState(false);
+  useEffect(() => {
+    if (openSettings === '1') setSettingsModalVisible(true);
+  }, [openSettings]);
   const { theme: selectedTheme, tempUnit, autoSyncEnabled, syncFrequency,
     criticalAlertsEnabled, maintenanceRemindersEnabled, hapticFeedbackEnabled } = settings;
   const [settingsSaveSuccess, setSettingsSaveSuccess] = useState(false);
-  const [cacheCleared, setCacheCleared] = useState(false);
 
   // Instant Settings Change Handlers
   const handleThemeChange = (newTheme: 'light' | 'dark' | 'system') => {
@@ -106,25 +106,6 @@ export default function ProfileScreen() {
       console.error('Failed to save settings:', e);
       Alert.alert('Unable to save settings', 'Your preferences could not be saved. Please try again.');
     }
-  };
-
-  const handleClearCache = () => {
-    Alert.alert(
-      'Clear Local Cache',
-      'This will clear offline telemetry caches and refresh local buffers. Continue?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Clear Cache',
-          style: 'destructive',
-          onPress: async () => {
-            await clearLocalCache();
-            setCacheCleared(true);
-            setTimeout(() => setCacheCleared(false), 2500);
-          },
-        },
-      ]
-    );
   };
 
   // Saved fields follow the shared profile; only the edit form owns a draft.
@@ -975,12 +956,12 @@ export default function ProfileScreen() {
 
               {/* 2. Telemetry & Synchronization */}
               <View style={styles.settingsSection}>
-                <ThemedText style={[styles.settingsSectionTitle, isDark && styles.settingsSectionTitleDark]}>Telemetry & Live Sync</ThemedText>
+                <ThemedText style={[styles.settingsSectionTitle, isDark && styles.settingsSectionTitleDark]}>Controller Sync</ThemedText>
                 
                 <View style={[styles.toggleRow, isDark && styles.toggleRowDark]}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
-                    <ThemedText style={[styles.toggleLabel, { color: isDark ? UiColors[effectiveTheme].text : UiColors[effectiveTheme].text }]}>Live Telemetry Auto-Sync</ThemedText>
-                    <ThemedText style={{ fontSize: 11, color: isDark ? UiColors[effectiveTheme].textMuted : UiColors[effectiveTheme].textSecondary, marginTop: 2 }}>Real-time PostgreSQL background subscription</ThemedText>
+                    <ThemedText style={[styles.toggleLabel, { color: isDark ? UiColors[effectiveTheme].text : UiColors[effectiveTheme].text }]}>Controller Auto-Sync</ThemedText>
+                    <ThemedText style={{ fontSize: 11, color: isDark ? UiColors[effectiveTheme].textMuted : UiColors[effectiveTheme].textSecondary, marginTop: 2 }}>Update Home and Devices automatically. Pull to refresh any time.</ThemedText>
                   </View>
                   <Switch
                     value={autoSyncEnabled}
@@ -1032,8 +1013,8 @@ export default function ProfileScreen() {
                 
                 <View style={[styles.toggleRow, isDark && styles.toggleRowDark]}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
-                    <ThemedText style={[styles.toggleLabel, { color: isDark ? UiColors[effectiveTheme].text : UiColors[effectiveTheme].text }]}>Critical Temp Thresholds</ThemedText>
-                    <ThemedText style={{ fontSize: 11, color: isDark ? UiColors[effectiveTheme].textMuted : UiColors[effectiveTheme].textSecondary, marginTop: 2 }}>Alerts when vent temperatures exceed 28°C</ThemedText>
+                    <ThemedText style={[styles.toggleLabel, { color: isDark ? UiColors[effectiveTheme].text : UiColors[effectiveTheme].text }]}>Critical Alerts</ThemedText>
+                    <ThemedText style={{ fontSize: 11, color: isDark ? UiColors[effectiveTheme].textMuted : UiColors[effectiveTheme].textSecondary, marginTop: 2 }}>Push alerts for critical EcoTrack events</ThemedText>
                   </View>
                   <Switch
                     value={criticalAlertsEnabled}
@@ -1072,40 +1053,15 @@ export default function ProfileScreen() {
 
               <View style={[styles.settingsDivider, isDark && styles.settingsDividerDark]} />
 
-              {/* 4. Storage & Cache Maintenance */}
-              <View style={styles.settingsSection}>
-                <ThemedText style={[styles.settingsSectionTitle, isDark && styles.settingsSectionTitleDark]}>Maintenance & Offline Storage</ThemedText>
-                
-                <Pressable
-                  onPress={handleClearCache}
-                  style={({ pressed }) => [
-                    styles.cacheBtn,
-                    isDark && styles.cacheBtnDark,
-                    pressed && styles.buttonPressed
-                  ]}
-                >
-                  <View>
-                    <ThemedText style={[styles.cacheBtnText, isDark && styles.cacheBtnTextDark]}>Clear Local Cache</ThemedText>
-                    <ThemedText style={{ fontSize: 11, color: isDark ? UiColors[effectiveTheme].error : UiColors[effectiveTheme].error, marginTop: 2 }}>
-                      {cacheCleared ? '✓ Local cache cleared successfully' : 'Clears offline telemetry buffers'}
-                    </ThemedText>
-                  </View>
-                  <AppIcon name="trash" size={18} color={UiColors[effectiveTheme].error} />
-                </Pressable>
-              </View>
-
-              <View style={[styles.settingsDivider, isDark && styles.settingsDividerDark]} />
-
-              {/* 5. System Diagnostics */}
+              {/* System diagnostics */}
               <View style={styles.settingsSection}>
                 <ThemedText style={[styles.settingsSectionTitle, isDark && styles.settingsSectionTitleDark]}>Diagnostics & Info</ThemedText>
                 
                 <View style={[styles.diagnosticsBox, isDark && styles.diagnosticsBoxDark]}>
                   <View style={styles.diagRow}>
-                    <ThemedText style={[styles.diagLabel, isDark && styles.diagLabelDark]}>Server Connection</ThemedText>
+                    <ThemedText style={[styles.diagLabel, isDark && styles.diagLabelDark]}>Controller updates</ThemedText>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: UiColors[effectiveTheme].primaryFill }} />
-                      <ThemedText style={[styles.diagValue, { color: isDark ? UiColors[effectiveTheme].emerald : UiColors[effectiveTheme].emerald }]}>Cloud Live Sync</ThemedText>
+                      <ThemedText style={[styles.diagValue, isDark && styles.diagValueDark]}>{autoSyncEnabled ? 'Auto-sync enabled' : 'Manual refresh'}</ThemedText>
                     </View>
                   </View>
                   <View style={styles.diagRow}>
@@ -1834,22 +1790,6 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     fontWeight: '700',
     fontSize: 12.5,
   },
-  cacheBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: colors.errorSurface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    marginTop: 6,
-  },
-  cacheBtnText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: colors.error,
-  },
   diagnosticsBox: {
     backgroundColor: colors.background,
     borderRadius: 14,
@@ -1940,13 +1880,6 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
   },
   diagValueDark: {
     color: colors.text,
-  },
-  cacheBtnDark: {
-    backgroundColor: colors.errorSurface,
-    borderColor: colors.border,
-  },
-  cacheBtnTextDark: {
-    color: colors.error,
   },
   resetBtnTextDark: {
     color: colors.textMuted,

@@ -25,6 +25,7 @@ export function AcControllerCard({ controller, sensor, onPress, onViewChecklist 
     ? formatTemperatureDisplay(setpoint) : null, [setpoint, formatTemperatureDisplay]);
   if (!item) return null;
   const connection = controllerConnection(item), battery = batteryReading(item.battery, item.batteryState, item.connectionState === 'online'), fan = fanSettingReading(item);
+  const isCharging = battery.status === 'Charging';
   const batteryText = [battery.text, battery.status].filter(Boolean).join(' · ');
   const location = [item.building, item.floor, item.room].filter(Boolean).join(' • ') || item.location || 'Unassigned';
   const hasTask = Boolean(item.activeReportId && item.maintenanceStatus !== 'No Maintenance Yet');
@@ -46,7 +47,7 @@ export function AcControllerCard({ controller, sensor, onPress, onViewChecklist 
             <ThemedText style={[styles.connectionText, { color: connectionTone }]}>{connection.label}</ThemedText>
           </View>
           <View style={styles.battery} accessible accessibilityLabel={battery.text === '—' ? 'Battery unavailable' : `Battery ${batteryText}`}>
-            <AppIcon name={battery.status === 'Charging' ? 'bolt' : 'battery'} size={13} color={batteryTone} />
+            <AppIcon name={isCharging ? 'battery-charging' : 'battery'} size={isCharging ? 17 : 13} color={batteryTone} />
             <ThemedText style={[styles.reading, { color: batteryTone }]}>{batteryText}</ThemedText>
           </View>
         </View>
@@ -56,20 +57,19 @@ export function AcControllerCard({ controller, sensor, onPress, onViewChecklist 
         <ThemedText style={[styles.locationText, { color: colors.textSecondary }]}>{location}</ThemedText>
       </View>
       <View style={[styles.state, panel]}>
-        <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Aircon state</ThemedText>
+        <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Operating mode</ThemedText>
         <ThemedText style={[styles.value, { color: colors.text }]}>{airconStateReading(item)}</ThemedText>
       </View>
-      {(item.deviceMode === 'monitoring' || item.deviceMode === 'both') && <View style={styles.metrics}>
+      <View style={styles.metrics}>
         <View style={[styles.metric, panel]}>
-          <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Temperature</ThemedText>
+          <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Temperature setpoint</ThemedText>
           <ThemedText style={[styles.value, { color: colors.text }]}>{temperature || 'Unavailable'}</ThemedText>
-          <ThemedText style={[styles.reading, { color: colors.textSecondary }]}>AC target setpoint</ThemedText>
         </View>
         <View style={[styles.metric, panel]}>
           <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Fan setting</ThemedText>
           <ThemedText style={[styles.value, { color: colors.text }]}>{fan}</ThemedText>
         </View>
-      </View>}
+      </View>
     </Pressable>
     <Pressable accessibilityRole="button" onPress={openChecklist} style={[styles.checklist, { borderTopColor: panel.borderColor }]}>
       <AppIcon name="checklist" size={20} color={colors.emerald} />

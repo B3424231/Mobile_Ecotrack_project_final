@@ -9,7 +9,7 @@ function phone({ os = 'android', version = 36, state = 'PoweredOn', permission =
   let radio = state;
   const native = { state: async () => radio,
     onStateChange(fn, current) { listeners.add(fn); if (current) fn(radio); return { remove: () => listeners.delete(fn) }; },
-    startDeviceScan(_filters, _opts, fn) { calls.push('scan'); fn(null, { id: 'AA:BB:CC:DD:EE:FF', name: 'EcoTrack-controller' }); },
+    startDeviceScan(_filters, _opts, fn) { calls.push('scan'); fn(null, { id: 'AA:BB:CC:DD:EE:FF', name: 'EcoTrack-esp32s3-001122334455', serviceUUIDs: ['4fafc201-1fb5-459e-8fcc-c5c9c331914b'] }); },
     stopDeviceScan() { calls.push('stop'); },
   };
   const setRadio = value => { radio = value; for (const fn of [...listeners]) fn(value); };
@@ -45,6 +45,27 @@ function phone({ os = 'android', version = 36, state = 'PoweredOn', permission =
   return { calls, listeners, setRadio, native, load, service: load('src/services/device-service.ts').BleDeviceService };
 }
 const bluetoothAction = 'android.bluetooth.adapter.action.REQUEST_ENABLE';
+
+test('discovery uses the EcoTrack service filter, streams real matches, and skips database-only nodes', async () => {
+  const h = phone();
+  const service = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+  h.native.startDeviceScan = (filters, options, callback) => {
+    assert.equal(JSON.stringify(filters), JSON.stringify([service]));
+    for (const device of [
+      { id: 'other', name: 'Headphones', serviceUUIDs: ['180f'] },
+      { id: 'esp', name: 'ESP32 test' },
+      { id: 'fake', name: 'EcoTrack-speaker' },
+      { id: 'real', name: 'EcoTrack-esp32s3-001122334455', serviceUUIDs: [service.toUpperCase()] },
+    ]) callback(null, device);
+  };
+  const updates = [];
+  const found = await h.service.scanNearbyDevices(true, devices => updates.push(devices.map(device => device.id)));
+  assert.equal(JSON.stringify(found.map(device => device.id)), JSON.stringify(['real']));
+  assert.equal(found[0].deviceId, 'esp32s3-001122334455');
+  assert.ok(updates.some(ids => ids.includes('real')));
+  assert.ok(!h.calls.includes('database'), 'Nearby discovery only lists physical advertisements');
+});
+
 const wifiPanel = 'android.settings.panel.action.WIFI';
 
 test('enabled Bluetooth scans without an enable prompt', async () => {
@@ -136,6 +157,7 @@ test('closing either Wi-Fi flow ignores the returning system panel and duplicate
     const ref = { current: { id: 0, pending: false } }, events = [], module = { exports: {} };
     let returned, prompts = 0;
     const context = { module, exports: module.exports, wifiSearch: ref, reconfigWifiSearch: ref, console,
+      targetBleDevice: { bleId: 'ble-add' }, reconfigBleConnection: { current: 'ble-reconfig' },
       BleDeviceService: { getConnectedPhoneWifi: prompt => { assert.equal(prompt, true); prompts++; return new Promise(resolve => { returned = resolve; }); },
         scanWifiNetworks: async () => { events.push('networks'); return []; } }, alertPhoneWifiUnavailable: () => events.push('alert') };
     for (const setter of new Set(declaration.match(/\bset[A-Z]\w+/g))) context[setter] = value => events.push([setter, value]);

@@ -1,3 +1,4 @@
+import { SCREEN_HEIGHT, SCREEN_WIDTH } from '@/constants/layout';
 import { AppState } from 'react-native';
 import { useSessionPageSnapshot } from '@/hooks/use-session-page-snapshot';
 import { getStatusPalette, Colors as UiColors, type AppColors, Spacing } from '@/constants/theme';
@@ -52,8 +53,6 @@ import {
   validateLiveMaintenanceItems,
 } from '@/services/supabase';
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
-const SCREEN_WIDTH = Dimensions.get('window').width;
 
 // Status types
 export type ChecklistStatus = 'Not Started' | 'In Progress' | 'Completed' | 'Needs Repair' | 'Under Repair' | 'For Verification';

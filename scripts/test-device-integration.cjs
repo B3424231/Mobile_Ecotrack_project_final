@@ -77,7 +77,7 @@ test('removed mobile Aircon Control links return Home without rendering controls
   const rendered = module.exports.default();
   assert.equal(rendered.type, 'Redirect');
   assert.equal(rendered.props.href, '/');
-  for (const file of ['src/components/dashboard-sidebar.tsx', 'src/components/app-tabs.tsx']) {
+  for (const file of ['src/components/dashboard-sidebar.tsx', 'src/components/floating-navbar.tsx']) {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /ac-control|AC Remote Controls|\/explore|name="explore"/);
   }
   assert.equal(fs.existsSync('src/components/add-ac-controller-modal.tsx'), false);
@@ -265,11 +265,12 @@ function remoteWizard({ sniff = async () => ({ success: true, brand: 'Daikin', p
   const set = key => value => { state[key] = typeof value === 'function' ? value(state[key]) : value; };
   const code = pieces.join('\n') + '\nexports.handlers = { ' + names.join(',') + ' };';
   vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
-    module, exports: module.exports, assignedIp: ip, targetBleDevice: { deviceId: 'node-6', name: 'EcoTrack-node-6', bleId: 'AA:BB:CC:DD:EE:FF' },
+    module, exports: module.exports, Error, assignedIp: ip, targetBleDevice: { deviceId: 'node-6', name: 'EcoTrack-node-6', bleId: 'AA:BB:CC:DD:EE:FF' },
     remoteSniffRequest: { current: { id: 0, listening: false } },
+    registrationSavePending: { current: false }, setWifiPassword() {},
     registrationStartRequest: { current: 0 }, bleScanRequest: { current: 0 }, wifiSearch: { current: { id: 0, pending: false } },
     setOpeningRegistration() {}, setScanningWifi() {}, setScanningBle() {},
-    BleDeviceService: { learnNearby: async (...args) => { calls.push(args); const result = await sniff(); if (!result.success) throw Error(result.error); return result; } },
+    BleDeviceService: { disconnectBle: async () => {}, learnNearby: async (...args) => { calls.push(args); const result = await sniff(); if (!result.success) throw Error(result.error); return result; } },
     setIsListeningRemote: set('listening'), setDetectedRemoteInfo: set('info'), setSniffError: set('error'),
     setSelectedBrand: set('brand'), setCustomBrandInput: set('customBrand'), setFriendlyName: set('name'), setAddModalVisible: set('visible'),
     triggerHaptic: () => { state.haptics += 1; }, Alert: { alert: (...args) => alerts.push(args) },
@@ -284,7 +285,7 @@ function registrationEntry({assignment=async()=>({isAssigned:true,roomId:'room-o
  function visit(node){if(ts.isVariableDeclaration(node)&&names.includes(node.name.getText(parsed)))pieces.push('const '+node.getText(parsed)+';');ts.forEachChild(node,visit);}
  visit(parsed);assert.equal(pieces.length,names.length);
  const state={},calls=[],module={exports:{}},code=pieces.join('\n');
- const context={module,exports:module.exports,Error,userType:'staff',userId:'staff-one',userEmail:'worker@example.test',openingRegistration:false,
+ const context={module,exports:module.exports,Error,userType:'staff',userId:'staff-one',userEmail:'worker@example.test',openingRegistration:false, targetBleDevice:null, registrationSavePending:{current:false},
   registrationStartRequest:{current:0},installationAttempt:{current:null},bleScanRequest:{current:0},wifiSearch:{current:{id:0,pending:false}},remoteSniffRequest:{current:{id:0,listening:false}},triggerHaptic(){},
   createReadScope:()=>({assertSuccessful(){if(scopeError)throw Error(scopeError);}}),
   resolveWorkerAssignment:async(id,scope)=>{assert.equal(id,'staff-one');assert.equal(typeof scope.assertSuccessful,'function');calls.push('assignment');return assignment();},
@@ -343,12 +344,12 @@ test('wizard remote success updates protocol and preserves controller name and m
   }
 });
 
-test('wizard missing IP never starts listening and failures preserve manual selection with retry guidance', async () => {
+test('Bluetooth IR detection works before Wi-Fi and preserves actionable receiver errors', async () => {
   for (const ip of ['', '0.0.0.0']) {
     const h = remoteWizard({ ip });
     await h.handleSniffRemote();
-    assert.equal(h.calls.length, 0);
-    assert.equal(h.alerts[0][0], 'Device IP Unavailable');
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.alerts.length, 0);
     assert.equal(h.state.listening, false);
   }
   for (const sniff of [async () => ({ success: false, error: 'Listening timed out.' }), async () => { throw Error('Offline'); }]) {
@@ -358,7 +359,7 @@ test('wizard missing IP never starts listening and failures preserve manual sele
     assert.equal(h.state.name, 'Lab 204 AC');
     assert.equal(h.state.info, null);
     assert.equal(h.state.listening, false);
-    assert.match(h.state.error, /brand manually/);
+    assert.match(h.state.error, /Listening timed out|Offline/);
   }
 });
 
@@ -594,13 +595,14 @@ test('Add and Reconfigure Auto Search select current phone Wi-Fi and retain manu
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let phone = { ssid: 'Phone Network', isWifi: true };
-  const module = { exports: {} }, alerts = [], args = [], loading = [], selection = ['Old Saved', 'Old Saved'];
+  const module = { exports: {} }, alerts = [], args = [], deviceIds = [], loading = [], selection = ['Old Saved', 'Old Saved'];
   vm.runInNewContext(js, {
     module, exports: module.exports,
     wifiSearch: { current: { id: 0, pending: false } }, reconfigWifiSearch: { current: { id: 0, pending: false } },
+    targetBleDevice: { bleId: 'ble-add' }, reconfigBleConnection: { current: 'ble-reconfig' },
     BleDeviceService: {
       getConnectedPhoneWifi: async () => phone,
-      scanWifiNetworks: async state => { args.push(state); return [{ ssid: state.ssid || 'Saved Facility' }]; },
+      scanWifiNetworks: async (state, bleId) => { args.push(state); deviceIds.push(bleId); return [{ ssid: state.ssid || 'Saved Facility' }]; },
     },
     setSelectedWifiSsid: value => { selection[0] = value; },
     setReconfigSelectedSsid: value => { selection[1] = value; },
@@ -612,6 +614,7 @@ test('Add and Reconfigure Auto Search select current phone Wi-Fi and retain manu
   assert.deepEqual(selection, ['Phone Network', 'Phone Network']);
   assert.equal(alerts.length, 0);
   assert.ok(args.every(arg => arg === phone));
+  assert.deepEqual(deviceIds.slice(0, 2), ['ble-add', 'ble-reconfig']);
   assert.deepEqual(loading, [true, false, true, false]);
   phone = { ssid: null, isWifi: false };
   for (const handler of module.exports.handlers) await handler(true, true);

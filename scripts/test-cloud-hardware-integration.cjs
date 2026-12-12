@@ -44,6 +44,35 @@ function harness(respond, nativeDevice) {
   return { load, calls, channels };
 }
 const fresh = { node_id: nodeId, device_id: hardwareId, last_seen: '2026-10-11T08:00:00Z', capabilities: { ir_transmitter: true } };
+
+test('current firmware info reuses discovery and negotiates MTU once per connection', async () => {
+  let discoveries = 0, mtuRequests = 0;
+  const native = {
+    async discoverAllServicesAndCharacteristics() { discoveries++; },
+    async requestMTU(value) { assert.equal(value, 247); mtuRequests++; },
+    async readCharacteristicForService() {
+      return { value: Buffer.from(JSON.stringify({ device_id: hardwareId, cloud_protocol: 1, capabilities: { ble_ir_monitor: true } })).toString('base64') };
+    },
+  };
+  const service = harness(() => {}, native).load('src/services/device-service.ts').BleDeviceService;
+  await service.readControllerInfo('fixture-ble');
+  await service.readControllerInfo('fixture-ble');
+  assert.equal(discoveries, 1);
+  assert.equal(mtuRequests, 1);
+  assert.equal((await service.scanNearbyWifiNetworks('fixture-ble')).length, 0, 'Current receiver firmware has no Wi-Fi scan characteristic');
+});
+
+test('info reads reject non-EcoTrack GATT data before Wi-Fi or cloud writes', async () => {
+  const native = {
+    async discoverAllServicesAndCharacteristics() {},
+    async requestMTU() {},
+    async readCharacteristicForService() { return { value: Buffer.from(JSON.stringify({ device_id: 'other-device', cloud_protocol: 1 })).toString('base64') }; },
+  };
+  const h = harness(() => { throw Error('Unexpected cloud mutation'); }, native);
+  await assert.rejects(h.load('src/services/device-service.ts').BleDeviceService.readControllerInfo('fixture-ble'), /EcoTrack|firmware/i);
+  assert.equal(h.calls.length, 0);
+});
+
 const setup = { controller_name: 'AC Controller 1', assignment_mode: 'existing', aircon_id: acId, room_id: 'room-1', brand: 'Matrix', aircon_type: 'Split Type (Inverter)', protocol_name: 'TCL112AC' };
 const capture = (state, sequence = 1) => ({ protocol: 'TCL112AC', raw_count: 227, sequence, captured_at_epoch_ms: Date.parse('2026-10-11T08:00:00Z'), state });
 function rows(call, data) { return { data: call.ops.some(op => op[0] === 'gt') ? [] : data, error: null }; }

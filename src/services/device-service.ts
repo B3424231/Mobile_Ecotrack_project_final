@@ -86,8 +86,10 @@ export interface WifiNetwork {
   signalStrength?: number;
   signalLevel?: 1 | 2 | 3 | 4;
   frequency?: string;
+  channel?: number;
   isSaved?: boolean;
   isConnectedPhone?: boolean;
+  isNearby?: boolean;
 }
 
 export interface ConnectedPhoneWifi {
@@ -109,11 +111,13 @@ export interface StoredDeviceMeta {
   addedByUserName?: string;
 }
 
+const sanitizeUserKey = (userKey: string) => userKey.trim().toLowerCase().replace(/[^a-z0-9_@.-]/g, '_');
+
 export const UserDeviceStorage = {
   async getUserNodeIds(userKey?: string | null): Promise<string[]> {
     if (!userKey || !userKey.trim()) return [];
     try {
-      const sanitizedKey = userKey.trim().toLowerCase().replace(/[^a-z0-9_@.-]/g, '_');
+      const sanitizedKey = sanitizeUserKey(userKey);
       const raw = await AsyncStorage.getItem(`@ecotrack_user_nodes_${sanitizedKey}`);
       return raw ? JSON.parse(raw) : [];
     } catch {
@@ -124,7 +128,7 @@ export const UserDeviceStorage = {
   async recordUserNode(userKey: string | null | undefined, nodeId: string): Promise<void> {
     if (!userKey || !userKey.trim() || !nodeId) return;
     try {
-      const sanitizedKey = userKey.trim().toLowerCase().replace(/[^a-z0-9_@.-]/g, '_');
+      const sanitizedKey = sanitizeUserKey(userKey);
       const current = await this.getUserNodeIds(sanitizedKey);
       if (!current.includes(nodeId)) {
         current.push(nodeId);
@@ -138,7 +142,7 @@ export const UserDeviceStorage = {
   async removeUserNode(userKey: string | null | undefined, nodeId: string): Promise<void> {
     if (!userKey || !userKey.trim() || !nodeId) return;
     try {
-      const sanitizedKey = userKey.trim().toLowerCase().replace(/[^a-z0-9_@.-]/g, '_');
+      const sanitizedKey = sanitizeUserKey(userKey);
       const current = await this.getUserNodeIds(sanitizedKey);
       const filtered = current.filter((id) => id !== nodeId);
       await AsyncStorage.setItem(`@ecotrack_user_nodes_${sanitizedKey}`, JSON.stringify(filtered));
@@ -783,8 +787,41 @@ export const ECOTRACK_BLE_SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
 export const ECOTRACK_CHAR_DEVICE_INFO_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 export const ECOTRACK_CHAR_WIFI_CONFIG_UUID = '1c95d5e3-d8f7-413a-bf3d-7a2e5d7be87e';
 export const ECOTRACK_CHAR_IR_TRIGGER_UUID = 'd7c2b4e1-2294-4d89-980b-8d085df7c7e9';
+export const ECOTRACK_CHAR_IR_MONITOR_UUID = 'b80301f3-639c-4eaf-bcc0-537759229321';
+export const ECOTRACK_CHAR_WIFI_SCAN_UUID = '9f1c7d2e-4a83-4b1f-9c6e-2d5a8b3f7c41';
 
 let bleManagerInstance: any = null;
+const controllerConnections = new Map<string, Promise<any>>();
+let finishControllerScan: ((error?: Error) => void) | null = null;
+
+// Discover services and negotiate packet size once for each active connection.
+async function connectedController(bleId: string): Promise<any> {
+  const manager = getBleManager();
+  if (!manager) throw new Error('Bluetooth is available in the installed EcoTrack app.');
+  const cached = controllerConnections.get(bleId);
+  if (cached) {
+    const device = await cached;
+    if (await manager.isDeviceConnected(bleId)) return device;
+    if (controllerConnections.get(bleId) === cached) controllerConnections.delete(bleId);
+    return connectedController(bleId);
+  }
+  finishControllerScan?.();
+  const connection = (async () => {
+    const device = await manager.isDeviceConnected(bleId) ? (await manager.devices([bleId]))[0]
+      : await manager.connectToDevice(bleId, { autoConnect: false, timeout: 10000 });
+    if (!device) throw new Error('Reconnect the selected EcoTrack device.');
+    await device.discoverAllServicesAndCharacteristics();
+    if (Platform.OS === 'android' && typeof device.requestMTU === 'function') await device.requestMTU(247);
+    return device;
+  })();
+  controllerConnections.set(bleId, connection);
+  try {
+    return await connection;
+  } catch (error) {
+    if (controllerConnections.get(bleId) === connection) controllerConnections.delete(bleId);
+    throw error;
+  }
+}
 
 function getBleManager() {
   if (Platform.OS === 'web') return WebBluetoothManager;
@@ -885,16 +922,21 @@ export const BleDeviceService = {
    * Scan for actual nearby ESP32-S3 EcoTrack Nodes over physical BLE or unassigned nodes in Supabase
    */
   async readControllerInfo(bleId: string): Promise<ControllerInfo> {
-    const manager = getBleManager();
-    if (!manager) throw new Error('Bluetooth is available in the installed EcoTrack APK.');
-    const device = await manager.isDeviceConnected(bleId) ? (await manager.devices([bleId]))[0]
-      : await manager.connectToDevice(bleId, { autoConnect: false, timeout: 10000 });
-    if (!device) throw new Error('Reconnect the selected device.');
-    await device.discoverAllServicesAndCharacteristics();
-    const characteristic = await device.readCharacteristicForService(ECOTRACK_BLE_SERVICE_UUID, ECOTRACK_CHAR_DEVICE_INFO_UUID);
-    const binary = fromBase64(characteristic.value || '');
-    const info = JSON.parse(decodeURIComponent(Array.from(binary, char => '%' + char.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
-    if (!info || typeof info !== 'object') throw new Error('Invalid Bluetooth device information.');
+    const device = await connectedController(bleId);
+    let info: ControllerInfo;
+    try {
+      const characteristic = await device.readCharacteristicForService(ECOTRACK_BLE_SERVICE_UUID, ECOTRACK_CHAR_DEVICE_INFO_UUID);
+      const binary = fromBase64(characteristic.value || '');
+      info = JSON.parse(decodeURIComponent(Array.from(binary, char => '%' + char.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
+    } catch (error) {
+      controllerConnections.delete(bleId);
+      throw new Error('Could not read the EcoTrack controller. Keep Bluetooth connected and retry. ' +
+        (error instanceof Error ? error.message : ''));
+    }
+    if (!info || info.cloud_protocol !== 1 || !/^esp32s3-[a-f0-9]{12}$/.test(info.device_id || '')) {
+      controllerConnections.delete(bleId);
+      throw new Error('Select hardware running the current EcoTrack controller firmware.');
+    }
     return info;
   },
   async provisionCloud(bleId: string, payload: Record<string, any>, cloud = false, expectedDeviceId?: string): Promise<ControllerInfo> {
@@ -904,9 +946,7 @@ export const BleDeviceService = {
     if (expectedDeviceId && info.device_id !== expectedDeviceId || payload.device_id && payload.device_id !== info.device_id)
       throw new Error('The selected Bluetooth device does not match this AC device.');
     validateWifi(payload.ssid, payload.pass);
-    const manager = getBleManager();
-    const device = (await manager.devices([bleId]))[0];
-    if (Platform.OS === 'android') await device.requestMTU(512);
+    const device = await connectedController(bleId);
     const request = provisioningPackets({ ...payload, device_id: info.device_id });
     for (const packet of request.packets) await device.writeCharacteristicWithResponseForService(
       ECOTRACK_BLE_SERVICE_UUID, ECOTRACK_CHAR_WIFI_CONFIG_UUID, toBase64(packet));
@@ -919,7 +959,10 @@ export const BleDeviceService = {
       if (receipt.wifi_status === 'error' || cloud && receipt.cloud_status === 'error')
         throw new Error(receipt.error || 'The device rejected its Wi-Fi or cloud connection.');
       if (receipt.wifi_status === 'connected' && receipt.wifi_ssid === payload.ssid &&
-          receipt.ip_address && (!cloud || receipt.cloud_status === 'verified')) return receipt;
+          receipt.ip_address && receipt.ip_address !== '0.0.0.0' &&
+          /^(?:\d{1,3}\.){3}\d{1,3}$/.test(receipt.ip_address) &&
+          receipt.ip_address.split('.').every(part => Number(part) <= 255) &&
+          (!cloud || receipt.cloud_status === 'verified')) return receipt;
     }
     throw new Error(cloud ? 'No cloud acknowledgement arrived. Keep the device awake and check its internet connection.' : 'The device did not confirm Wi-Fi setup.');
   },
@@ -927,10 +970,9 @@ export const BleDeviceService = {
     const info = await this.readControllerInfo(bleId);
     if (info.device_id !== expectedDeviceId) throw new Error('Reconnect the selected device.');
     if (info.capabilities?.ble_ir_monitor !== true) throw new Error('This sketch does not support Bluetooth remote detection.');
-    const manager = getBleManager();
-    const device = (await manager.devices([bleId]))[0];
+    const device = await connectedController(bleId);
     const read = async () => {
-      const characteristic = await device.readCharacteristicForService(ECOTRACK_BLE_SERVICE_UUID, 'b80301f3-639c-4eaf-bcc0-537759229321');
+      const characteristic = await device.readCharacteristicForService(ECOTRACK_BLE_SERVICE_UUID, ECOTRACK_CHAR_IR_MONITOR_UUID);
       const binary = fromBase64(characteristic.value || '');
       return JSON.parse(decodeURIComponent(Array.from(binary, char => '%' + char.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
     };
@@ -945,103 +987,57 @@ export const BleDeviceService = {
     }
     throw new Error('No new recognized remote signal. Point the remote at the IR receiver and press a button while listening.');
   },
-  async scanNearbyDevices(promptToEnable = true): Promise<BleDiscoveredDevice[]> {
-    const discoveredMap = new Map<string, BleDiscoveredDevice>();
-
-    // A failed physical scan must not be disguised by the database fallback.
+  async scanNearbyDevices(promptToEnable = true, onDiscovered?: (devices: BleDiscoveredDevice[]) => void): Promise<BleDiscoveredDevice[]> {
+    const discovered = new Map<string, BleDiscoveredDevice>();
     if (Platform.OS === 'web') {
-      // The chooser must start directly from a tap, never after asynchronous modal setup.
+      // The browser chooser must start directly from the user's tap.
       if (!promptToEnable) return [];
       const id = await WebBluetoothManager.requestDevice(ECOTRACK_BLE_SERVICE_UUID);
       const [selected] = await WebBluetoothManager.devices([id]);
-      return [{ id, bleId: id, deviceId: id, name: selected.name || 'Selected EcoTrack AC Device',
+      const result = [{ id, bleId: id, deviceId: id, name: selected.name || 'EcoTrack device',
         pingMs: null, macAddress: '', isEcoTrackDevice: true }];
+      onDiscovered?.(result);
+      return result;
     }
     const manager = await preparePhoneBluetooth(promptToEnable);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          try { manager.stopDeviceScan(); } catch { /* ignore */ }
-          resolve();
-        }, 8000);
-
-        manager.startDeviceScan(
-          null,
-          { allowDuplicates: true },
-          (error: any, device: any) => {
-            if (error) {
-              clearTimeout(timeout);
-              try { manager.stopDeviceScan(); } catch { /* ignore */ }
-              const message = error.errorCode === 601
-                ? 'Location services are disabled. Turn Location on and scan again.'
-                : 'Bluetooth scan failed. Check Bluetooth and location permissions, then retry.';
-              reject(new Error(message));
-              return;
-            }
-
-            if (device) {
-              const devName = (device.name || device.localName || '').trim();
-              const devId = device.id || '';
-              const isEcoService =
-                Array.isArray(device.serviceUUIDs) &&
-                device.serviceUUIDs.some(
-                  (u: string) => u.toLowerCase() === ECOTRACK_BLE_SERVICE_UUID.toLowerCase()
-                );
-              const isEcoName =
-                devName.toLowerCase().includes('ecotrack') ||
-                devName.toLowerCase().includes('esp32') ||
-                devName.toLowerCase().startsWith('node');
-
-              if (isEcoService || isEcoName || devName.length > 0) {
-                const cleanId = devName ? devName.replace(/^EcoTrack-?/i, '') : devId;
-                discoveredMap.set(devId, {
-                  id: devId,
-                  bleId: devId,
-                  deviceId: cleanId,
-                  name: devName || `EcoTrack Node (${devId.slice(-5)})`,
-                  pingMs: null,
-                  macAddress: devId,
-                  isEcoTrackDevice: isEcoService || isEcoName,
-                });
-              }
-            }
+    finishControllerScan?.();
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { manager.stopDeviceScan(); } catch { /* The scan may already have stopped. */ }
+        if (finishControllerScan === finish) finishControllerScan = null;
+        if (error) reject(error); else resolve();
+      };
+      const timer = setTimeout(() => finish(), 8000);
+      finishControllerScan = finish;
+      try {
+        manager.startDeviceScan([ECOTRACK_BLE_SERVICE_UUID], { allowDuplicates: true }, (error: any, device: any) => {
+          if (settled) return;
+          if (error) {
+            finish(new Error(error.errorCode === 601
+              ? 'Location services are disabled. Turn Location on and scan again.'
+              : 'Bluetooth scan failed. Check Bluetooth and location permissions, then retry.'));
+            return;
           }
-        );
-      });
-    } catch (error) {
-      try { manager.stopDeviceScan(); } catch { /* scan already stopped */ }
-      if (error instanceof Error) throw error;
-      throw new Error('Bluetooth scan failed. Restart Bluetooth and retry.');
-    }
-
-
-    // 2. Discover unassigned nodes from Supabase
-    try {
-      const { data: unassignedNodes } = await supabase
-        .from('nodes')
-        .select('*')
-        .is('room_id', null);
-
-      if (unassignedNodes && unassignedNodes.length > 0) {
-        unassignedNodes.forEach((node) => {
-          if (!discoveredMap.has(node.id)) {
-            discoveredMap.set(node.id, {
-              id: node.id,
-              bleId: node.mac_address || undefined,
-              deviceId: node.id,
-              name: node.name || `Node ${node.id}`,
-              pingMs: null,
-              macAddress: node.mac_address || '',
-              isEcoTrackDevice: true,
-            });
-          }
+          const isEcoTrack = device?.serviceUUIDs?.some((uuid: string) =>
+            uuid.toLowerCase() === ECOTRACK_BLE_SERVICE_UUID);
+          if (!device?.id || !isEcoTrack) return;
+          const name = (device.name || device.localName || '').trim();
+          const hardwareId = /^EcoTrack-(esp32s3-[a-f0-9]{12})$/i.exec(name)?.[1].toLowerCase();
+          discovered.set(device.id, {
+            id: device.id, bleId: device.id, deviceId: hardwareId || device.id,
+            name: name || 'EcoTrack controller', pingMs: null, macAddress: device.id, isEcoTrackDevice: true,
+          });
+          onDiscovered?.([...discovered.values()]);
         });
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error('Bluetooth scan failed. Please retry.'));
       }
-    } catch {
-      // ignore
-    }
-
-    return Array.from(discoveredMap.values());
+    });
+    return [...discovered.values()];
   },
 
   /** Resolve legacy/manual node identities by discovery, never by shortening a name. */
@@ -1076,6 +1072,7 @@ export const BleDeviceService = {
   },
 
   async disconnectBle(bleId: string): Promise<void> {
+    controllerConnections.delete(bleId);
     try { await getBleManager()?.cancelDeviceConnection(bleId); } catch { /* Already disconnected. */ }
   },
 
@@ -1087,9 +1084,7 @@ export const BleDeviceService = {
     if (!manager) return false;
 
     try {
-      const device = await manager.isDeviceConnected(deviceId) ? (await manager.devices([deviceId]))[0]
-        : await manager.connectToDevice(deviceId, { autoConnect: false, timeout: 8000 });
-      await device.discoverAllServicesAndCharacteristics();
+      await connectedController(deviceId);
       return true;
     } catch {
       return false;
@@ -1196,8 +1191,74 @@ export const BleDeviceService = {
     }
   },
 
-  /** Connected phone Wi-Fi followed by known saved and registered facility SSIDs. */
-  async scanWifiNetworks(phoneWifi?: ConnectedPhoneWifi): Promise<WifiNetwork[]> {
+  /**
+   * Ask the AC device to scan its own radio and stream nearby networks back over BLE.
+   * The device is the only viable scanner: iOS forbids SSID enumeration and Android
+   * needs extra native scanning, while the device only joins 2.4 GHz anyway.
+   */
+  async scanNearbyWifiNetworks(bleId: string, timeoutMs = 15000): Promise<WifiNetwork[]> {
+    if (Platform.OS === 'web' || !bleId) return [];
+    const info = await this.readControllerInfo(bleId);
+    if (info.capabilities?.wifi_scan !== true) return [];
+    const manager = getBleManager();
+    if (!manager) return [];
+    const device = await manager.isDeviceConnected(bleId) ? (await manager.devices([bleId]))[0]
+      : await manager.connectToDevice(bleId, { autoConnect: false, timeout: 8000 });
+    if (!device) throw new Error('Reconnect the selected AC device to scan its Wi-Fi.');
+    await device.discoverAllServicesAndCharacteristics();
+    if (Platform.OS === 'android') await device.requestMTU(512);
+
+    const requestId = `scan-${Date.now().toString(36)}`;
+    const found = new Map<string, WifiNetwork>();
+    let finished = false;
+    let failure = '';
+    const decode = (value?: string | null) => {
+      const binary = fromBase64(value || '');
+      return decodeURIComponent(Array.from(binary, char => '%' + char.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
+    };
+    const subscription = device.monitorCharacteristicForService(
+      ECOTRACK_BLE_SERVICE_UUID,
+      ECOTRACK_CHAR_WIFI_SCAN_UUID,
+      (error: any, characteristic: any) => {
+        if (error || !characteristic?.value) return;
+        let line = '';
+        try { line = decode(characteristic.value); } catch { return; }
+        if (line.startsWith('N|')) {
+          const [rssi, secure, channel, ...name] = line.slice(2).split('|');
+          const ssid = name.join('|');
+          const number = Number(channel);
+          if (!ssid) return;
+          found.set(ssid, {
+            ssid,
+            isNearby: true,
+            isSecure: secure === '1',
+            signalStrength: Number(rssi),
+            channel: Number.isFinite(number) ? number : undefined,
+            frequency: !Number.isFinite(number) ? undefined : number <= 14 ? '2.4 GHz' : '5 GHz',
+          });
+        } else if (line.startsWith('E|')) finished = true;
+        else if (line.startsWith('X|')) { failure = line.split('|')[2] || 'SCAN_FAILED'; finished = true; }
+      });
+
+    try {
+      await device.writeCharacteristicWithResponseForService(
+        ECOTRACK_BLE_SERVICE_UUID,
+        ECOTRACK_CHAR_WIFI_SCAN_UUID,
+        toBase64(JSON.stringify({ request_id: requestId }))
+      );
+      const deadline = Date.now() + timeoutMs;
+      while (!finished && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 150));
+    } finally {
+      subscription.remove();
+    }
+    if (failure) throw new Error(failure === 'TIMEOUT'
+      ? 'The AC device took too long to scan for Wi-Fi networks.'
+      : 'The AC device could not scan for Wi-Fi networks.');
+    return [...found.values()].sort((a, b) => (b.signalStrength ?? -100) - (a.signalStrength ?? -100));
+  },
+
+  /** Nearby device scan results, connected phone Wi-Fi, then known facility SSIDs. */
+  async scanWifiNetworks(phoneWifi?: ConnectedPhoneWifi, bleId?: string): Promise<WifiNetwork[]> {
     const list: WifiNetwork[] = [];
     const seen = new Set<string>();
     const phone = phoneWifi ?? await this.getConnectedPhoneWifi();
@@ -1210,11 +1271,22 @@ export const BleDeviceService = {
       list.push({ ssid: phone.ssid, isConnectedPhone: true, isSaved: false, isSecure: true, frequency });
     }
 
+    // Surrounding networks reported by the AC device's own radio.
+    if (bleId) {
+      const nearby = await this.scanNearbyWifiNetworks(bleId).catch(() => [] as WifiNetwork[]);
+      for (const net of nearby) {
+        if (!net.ssid || seen.has(net.ssid)) continue;
+        seen.add(net.ssid);
+        list.push(net);
+      }
+    }
+
     // 1. Saved facility networks from local storage
     try {
       const saved = await this.getSavedWifiNetworks();
       for (const net of saved) {
-        if (net.ssid === phone.ssid && list[0]?.isConnectedPhone) list[0].isSaved = true;
+        const existing = net.ssid ? list.find(item => item.ssid === net.ssid) : undefined;
+        if (existing) { existing.isSaved = true; continue; }
         if (net.ssid && !seen.has(net.ssid)) {
           seen.add(net.ssid);
           list.push({
@@ -1284,11 +1356,7 @@ export const BleDeviceService = {
         throw new Error('Enter a valid Wi-Fi SSID and WPA password.');
       }
       onProgress?.(0, 'Connecting to device over Bluetooth...');
-      const existing = await manager.isDeviceConnected(deviceId);
-      const device = existing ? (await manager.devices([deviceId]))[0]
-        : await manager.connectToDevice(deviceId, { autoConnect: false, timeout: 10000 });
-      await device.discoverAllServicesAndCharacteristics();
-      if (Platform.OS === 'android') await device.requestMTU(512);
+      const device = await connectedController(deviceId);
       onProgress?.(1, 'Device Bluetooth connection confirmed.');
 
       const info = await this.readControllerInfo(deviceId);
@@ -1376,3 +1444,5 @@ export const BleDeviceService = {
     }
   },
 };
+
+

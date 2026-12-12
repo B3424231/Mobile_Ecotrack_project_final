@@ -17,6 +17,7 @@
       }
     },
     "android": {
+      "versionCode": 3,
       "package": "com.ecotrack.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {

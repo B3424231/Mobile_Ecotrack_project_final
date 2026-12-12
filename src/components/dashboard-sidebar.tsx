@@ -1,6 +1,7 @@
+import { SIDEBAR_WIDTH, AVATAR_DEFAULT, AVATAR_MALE, AVATAR_FEMALE } from '@/constants/layout';
 import { Colors as UiColors, type AppColors, Spacing } from '@/constants/theme';
 import { useState, useEffect } from 'react';
-import { StyleSheet, View, ScrollView, Pressable, Platform, Animated, Dimensions, Modal } from 'react-native';
+import { StyleSheet, View, ScrollView, Pressable, Platform, Animated, Modal } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import { ThemedText } from './themed-text';
@@ -9,12 +10,7 @@ import { router } from 'expo-router';
 import { useAuth } from '@/context/auth-context';
 import { useSettings } from '@/context/settings-context';
 
-const AVATAR_DEFAULT = require('@/assets/images/avatar_default.png');
-const AVATAR_MALE = require('@/assets/images/avatar_male.png');
-const AVATAR_FEMALE = require('@/assets/images/avatar_female.png');
 
-const SCREEN_WIDTH = Dimensions.get('window').width;
-const SIDEBAR_WIDTH = Math.min(SCREEN_WIDTH * 0.85, 340);
 
 import { ICON_LOCATION, ICON_SETTINGS, getColoredSvgUri } from '@/constants/custom-icons';
 import { LocationIcon } from './location-icon';

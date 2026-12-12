@@ -28,6 +28,7 @@ import {
   ICON_TEMPERATURE,
   ICON_AIRCONSTATE,
   ICON_BATTERY,
+  ICON_BATTERY_CHARGING,
   ICON_BLUETOOTH,
   ICON_WIFI,
   ICON_CHEVRON_RIGHT,
@@ -69,6 +70,7 @@ export type AppIconName =
   | 'snowflake'
   | 'aircon'
   | 'battery'
+  | 'battery-charging'
   | 'bluetooth'
   | 'wifi'
   | 'chevron-right'
@@ -89,7 +91,7 @@ export interface AppIconProps {
   style?: StyleProp<ViewStyle>;
 }
 
-const ICON_MAP: Record<AppIconName, { sf: SFSymbol; svg: string }> = {
+const ICON_MAP: Record<AppIconName, { sf?: SFSymbol; svg: string }> = {
   user: { sf: 'person.fill', svg: ICON_USER },
   gear: { sf: 'gearshape.fill', svg: ICON_GEAR },
   refresh: { sf: 'arrow.triangle.2.circlepath', svg: ICON_REFRESH },
@@ -115,6 +117,7 @@ const ICON_MAP: Record<AppIconName, { sf: SFSymbol; svg: string }> = {
   snowflake: { sf: 'snowflake', svg: ICON_AIRCONSTATE },
   aircon: { sf: 'snowflake', svg: ICON_AIRCONSTATE },
   battery: { sf: 'battery.100', svg: ICON_BATTERY },
+  'battery-charging': { svg: ICON_BATTERY_CHARGING },
   bluetooth: { sf: 'antenna.radiowaves.left.and.right', svg: ICON_BLUETOOTH },
   wifi: { sf: 'wifi', svg: ICON_WIFI },
   'chevron-right': { sf: 'chevron.right', svg: ICON_CHEVRON_RIGHT },
@@ -149,7 +152,7 @@ export function AppIcon({ name, size = 16, color: requestedColor, style }: AppIc
 
   return (
     <View style={[{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }, style]}>
-      {Platform.OS === 'ios' ? (
+      {Platform.OS === 'ios' && icon.sf ? (
         <SymbolView
           name={icon.sf}
           tintColor={color}

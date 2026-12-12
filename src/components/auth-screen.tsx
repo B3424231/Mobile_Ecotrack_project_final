@@ -1,3 +1,4 @@
+import { EYE_ICON_SVG, EYE_SLASH_ICON_SVG } from '@/constants/custom-icons';
 import { Colors as UiColors, type AppColors, Spacing } from '@/constants/theme';
 import { useState, useEffect } from 'react';
 import {
@@ -16,8 +17,6 @@ import { ThemedText } from './themed-text';
 import { useSettings } from '@/context/settings-context';
 
 // 2D line-art eye vector icons using base64-encoded SVG data URIs
-const EYE_ICON_SVG = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjcyODAiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMSAxMnM0LTggMTEtOCAxMSA4IDExIDgtNCA4LTExIDgtMTEtOC0xMS04eiIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iMTIiIHI9IjMiLz48L3N2Zz4=';
-const EYE_SLASH_ICON_SVG = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjcyODAiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTcuOTQgMTcuOTRBMTAuMDcgMTAuMDcgMCAwIDEgMTIgMjBjLTcgMC0xMS04LTExLThhMTguNDUgMTguNDUgMCAwIDEgNS4wNi01Ljk0TTkuOSA0LjI0QTkuMTIgOS4xMiAwIDAgMSAxMiA0YzcgMCAxMSA4IDExIDhhMTguNSAxOC41IDAgMCAxLTIuMTYgMy4xOW0tNi43Mi0xLjA3YTMgMyAwIDEgMS00LjI0LTQuMjQiLz48bGluZSB4MT0iMSIgeTE9IjEiIHgyPSIyMyIgeTI9IjIzIi8+PC9zdmc+';
 
 import {
   authenticateUser,
@@ -28,6 +27,7 @@ import {
 } from '@/services/supabase';
 import { ArchivedAccountModal } from './archived-account-modal';
 import { ForgotPasswordModal } from './forgot-password-modal';
+import { StaffActivationModal } from './staff-activation-modal';
 
 interface AuthScreenProps {
   onLoginSuccess: (user?: AppUser) => void;
@@ -51,6 +51,8 @@ export function AuthScreen({ onLoginSuccess }: AuthScreenProps) {
 
   // Forgot Password modal state
   const [showForgotPasswordModal, setShowForgotPasswordModal] = useState(false);
+  const [showActivation, setShowActivation] = useState(false);
+  const [activationMessage, setActivationMessage] = useState('');
 
   // Archival modal state
   const [showArchivedModal, setShowArchivedModal] = useState(false);
@@ -80,6 +82,7 @@ export function AuthScreen({ onLoginSuccess }: AuthScreenProps) {
 
   const handleLogin = async () => {
     setErrorMessage('');
+    setActivationMessage('');
     
     if (!phone.trim()) {
       setErrorMessage('Phone number, email, or username is required.');
@@ -288,10 +291,22 @@ export function AuthScreen({ onLoginSuccess }: AuthScreenProps) {
                   </ThemedText>
                 )}
               </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => setShowActivation(true)} disabled={loading} style={{ alignSelf: 'center', marginTop: 12, minHeight: 44, justifyContent: 'center' }}>
+                <ThemedText style={styles.forgotPasswordText}>Activate staff account</ThemedText>
+              </Pressable>
+              {!!activationMessage && <ThemedText accessibilityLiveRegion="polite">{activationMessage}</ThemedText>}
             </View>
           </View>
         </View>
       </ScrollView>
+
+      {showActivation && <StaffActivationModal initialEmail={phone} onClose={() => setShowActivation(false)} onSuccess={email => {
+        setShowActivation(false);
+        setPhone(email);
+        setPassword('');
+        setErrorMessage('');
+        setActivationMessage('Account activated. Sign in with your new password.');
+      }} />}
 
       {/* Forgot Password Flow Modal */}
       <ForgotPasswordModal

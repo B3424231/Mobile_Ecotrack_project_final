@@ -30,14 +30,14 @@ function declaration(name) {
 function evaluate(code, context = {}) {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText,
-    { module, exports: module.exports, Date, UiColors, effectiveTheme: context.isDark ? 'dark' : 'light', console: { error() {} }, ...measurementDisplay.exports, ...batteryDisplay.exports, deviceMode: 'controller', AcDeviceTypePicker: 'TypePicker', ...context });
+    { module, exports: module.exports, Date, UiColors, effectiveTheme: context.isDark ? 'dark' : 'light', console: { error() {} }, ...measurementDisplay.exports, ...batteryDisplay.exports, deviceMode: 'controller', AcDeviceTypePicker: 'TypePicker', registrationSavePending: { current: false }, BleDeviceService: { disconnectBle: async () => {} }, ...context });
   return module.exports;
 }
 const formatters = evaluate(declaration('formatBatteryPercent') + declaration('formatConnectionLatency') + 'exports.battery = formatBatteryPercent; exports.latency = formatConnectionLatency;');
 function renderSection(style, marker, context) {
   const node = find(n => ts.isJsxElement(n) && n.openingElement.attributes.getText(source).includes(`styles.${style}`) && n.getText(source).includes(marker));
-  return evaluate(declaration('formatBatteryPercent') + declaration('formatConnectionLatency') + `exports.render = () => (${node.getText(source)});`, {
-    React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) }, View: 'View', ThemedText: 'Text', Pressable: 'Button',
+  return evaluate(declaration('formatBatteryPercent') + declaration('formatConnectionLatency') + declaration('selectedBatteryStatus') + `exports.render = () => (${node.getText(source)});`, {
+    React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) }, View: 'View', ThemedText: 'Text', Pressable: 'Button', AppIcon: 'AppIcon', selectedDevice: null,
     styles: new Proxy({}, { get: (_target, key) => key === 'infoVal' ? { flex: 1 } : {} }), isDark: false, testingConnection: false, testResult: null, ...context,
   }).render();
 }
@@ -52,6 +52,12 @@ test('device battery uses the nodes percentage contract and rejects unavailable 
   for (const value of [null, undefined, NaN, Infinity, -1, 101]) assert.equal(formatters.battery(value), 'Unavailable');
   const tree = renderSection('infoList', 'Battery Level', { selectedDevice: oldDevice });
   assert.match(text(tree), /85%/); assert.doesNotMatch(text(tree), /Temperature Telemetry|RSSI|dBm|85V/);
+  assert.ok(!elements(tree).some(node => node.props?.name === 'battery-charging'));
+
+  const batteryState = { percent: 85, charging: true, chargeState: 'charging', observedAt: new Date().toISOString() };
+  const charging = renderSection('infoList', 'Battery Level', { selectedDevice: { ...oldDevice, batteryState } });
+  assert.match(text(charging), /85%.*Charging/);
+  assert.ok(elements(charging).some(node => node.props?.name === 'battery-charging'));
 });
 
 test('latency is available only from a successful measured probe and has an explicit unavailable state', () => {
@@ -62,23 +68,40 @@ test('latency is available only from a successful measured probe and has an expl
   assert.match(text(tree), /Connection Latency.*24 ms/); assert.doesNotMatch(text(tree), /66 ms/);
 });
 
-test('Monitoring and Both device details display temperature and omit measured rotation', () => {
-  for (const deviceMode of ['monitoring', 'both']) {
-    const device = { ...oldDevice, deviceMode, temp: 24.5, rotation_rpm: 600, rotation_quality: 'ok', sensorConfig: { airflow_reference: { rpm: 1200 } } };
-    const content = text(renderSection('infoList', 'Battery Level', { selectedDevice: device, formatTemperatureDisplay: value => `${value} °C` }));
-    assert.match(content, /Temperature.*24.5 °C/);
-    assert.doesNotMatch(content, /Airflow|RPM/);
-    assert.doesNotMatch(content, /ESP32|MPX5010|Rotation speed/i);
-    const missing = text(renderSection('infoList', 'Battery Level', { selectedDevice: { ...device, temp: null, rotation_rpm: null }, formatTemperatureDisplay: value => `${value} °C` }));
-    assert.match(missing, /Temperature.*Unavailable/);
-    assert.doesNotMatch(missing, /Airflow|RPM/);
+test('device details omit the legacy sensor temperature for every stored role', () => {
+  for (const deviceMode of ['controller', 'monitoring', 'both']) {
+    const selectedDevice = { ...oldDevice, deviceMode, temp: 24.5, rotation_rpm: 600 };
+    const tree = renderSection('infoList', 'Battery Level', { selectedDevice, formatTemperatureDisplay: value => value + ' °C' });
+    assert.doesNotMatch(text(tree), /Temperature|24.5 °C|RPM/);
   }
+});
+
+test('Add Device submits only controller capabilities and keeps the remote capture', async () => {
+  const capture = { protocol: 'TCL112AC' };
+  let receipt;
+  const run = evaluate(declaration('handleSaveNewDevice') + 'exports.run = handleSaveNewDevice;', {
+    remoteSniffRequest: { current: { listening: false } }, friendlyName: 'AC controller',
+    selectedBrand: 'TCL', customBrandInput: '', triggerHaptic() {}, setSavingDevice() {},
+    selectedWifiSsid: 'Fixture Wi-Fi', userType: 'admin', availableAircons: [], assignmentId: null,
+    customAirconName: 'Room 1 AC', selectedRoomId: 'r1', selectedAirconType: 'Split Type (Inverter)',
+    detectedRemoteInfo: { protocol: 'TCL112AC', capture }, targetBleDevice: { bleId: 'ble', deviceId: 'hardware' },
+    installationAttempt: { current: null }, requestId: () => 'installation-id', wifiPassword: 'fixture-pass',
+    deviceMode: 'monitoring', DeviceService: { async registerController(...args) { receipt = args; return { id: 'n1' }; } },
+    UserDeviceStorage: { async recordUserNode() {} }, userId: 'admin', userEmail: '',
+    setWifiPassword() {}, setNewlyCreatedDevice() {}, loadDevices: async () => {}, setAddStep() {},
+    Alert: { alert(_title, message) { assert.fail(message); } },
+  }).run;
+  await run();
+  assert.equal(receipt[2].device_mode, 'controller');
+  assert.equal(receipt[2].sensor_config, null);
+  assert.equal(receipt[2].protocol_name, 'TCL112AC');
+  assert.equal(receipt[4], capture);
 });
 
 test('BLE discovery and manual identifiers do not invent milliseconds from RSSI or fixed placeholders', async () => {
   const prefix = fs.readFileSync('scripts/test-scoped-control-fixes.cjs', 'utf8').split('\ntest(')[0];
   const harness = vm.runInNewContext(prefix + ';bleHarness;', { require, console, process, Date, queueMicrotask, setTimeout, clearTimeout });
-  const found = await harness({ devices: [{ id: 'AA:BB:CC:DD:EE:01', name: 'EcoTrack-node-1', rssi: -66 }] }).service.scanNearbyDevices();
+  const found = await harness({ devices: [{ id: 'AA:BB:CC:DD:EE:01', name: 'EcoTrack-node-1', rssi: -66, serviceUUIDs: ['4fafc201-1fb5-459e-8fcc-c5c9c331914b'] }] }).service.scanNearbyDevices();
   assert.equal(found[0].pingMs, null); assert.equal(found[0].bleId, 'AA:BB:CC:DD:EE:01');
   let selected;
   const run = evaluate(declaration('handleSelectManualNode') + 'exports.run = handleSelectManualNode;', {
@@ -192,7 +215,7 @@ test('device refresh updates open status/location, preserves newer confirmed sav
     const run = evaluate(declaration('refreshDeviceData') + 'exports.run = refreshDeviceData;', {
       useCallback: callback => callback, fetchUser: 'user-1', isSessionCurrent:()=>true, startLoading(){},
       commit: change=>change({devices:[oldDevice],availableRooms:rooms}), fail:value=>{message=value;},
-      createReadScope: () => ({ assertSuccessful() {} }), fetchDevices: async () => { if (scenario === 'failed') throw Error('offline'); return [fresh]; }, DeviceService: { fetchAvailableRooms: async () => rooms },
+      createReadScope: () => ({ assertSuccessful() {} }), fetchDevices: async () => { if (scenario === 'failed') throw Error('offline'); return [fresh]; }, DeviceService: { fetchAvailableRooms: async () => rooms, mergeDeviceFetch: (fresh, confirmed) => Date.parse(confirmed.updated) > Date.parse(fresh.updated) ? confirmed : fresh },
       setSelectedDevice: fn => { selected = fn(selected); }, setHasDeviceSnapshot() {}, setDevices() {}, setAvailableRooms() {}, setLoading() {}, setFetchError: value => { message = value; },
       setTestResult() {}, setTestingConnection() {}, connectionTestRequest: { current: 0 },
     }).run;
@@ -349,4 +372,109 @@ test('cached device connectivity ages from the original heartbeat without invent
   const fresh = service.refreshConnectionAge({...old,lastSeenAt:new Date().toISOString()});
   assert.equal(fresh.status,'connected'); assert.equal(fresh.lastSeen,'Just now');
   assert.equal(service.refreshConnectionAge({...old,lastSeenAt:null}).status,'offline');
+});
+
+function firmwareWizard() {
+  const module = { exports: {} }, events = [], alerts = [];
+  let confirmSave;
+  const receipt = new Promise(resolve => { confirmSave = resolve; });
+  const info = { device_id: 'esp32s3-001122334455', cloud_protocol: 1,
+    wifi_status: 'disconnected', capabilities: { ir_receiver: true, ir_transmitter: true, ble_ir_monitor: true } };
+  const context = {
+    module, exports: module.exports, console, Error,
+    registrationSavePending: { current: false }, bleScanRequest: { current: 0 },
+    registrationStartRequest: { current: 0 }, wifiSearch: { current: { id: 0, pending: false } },
+    remoteSniffRequest: { current: { id: 0, listening: false } }, installationAttempt: { current: null },
+    addModalVisible: true, registrationRoomId: 'room-1', selectedRoomId: 'room-1',
+    targetBleDevice: null, selectedWifiSsid: '', wifiPassword: '', friendlyName: '',
+    customAirconName: '', selectedBrand: '', customBrandInput: '', selectedAirconType: 'Split Type (Inverter)',
+    detectedRemoteInfo: null, availableAircons: [], assignmentId: null,
+    userType: 'admin', userId: 'admin-fixture', userEmail: 'fixture@example.invalid',
+    requestId: () => '00000000-0000-4000-8000-000000000001', functionalDeviceText: String, displayDeviceId: String,
+    triggerHaptic() {}, resetRemoteDetection() {},
+    Alert: { alert: (...args) => alerts.push(args) },
+    CloudHardware: { registrationStatus: async () => { events.push(['status']); return { requires_credentials: true }; } },
+    AcControllerService: { getAllAircons: async () => [] },
+    BleDeviceService: {
+      resolveBleIdentifier: async item => item.bleId,
+      readControllerInfo: async () => ({ ...info }),
+      getSavedWifiNetworks: async () => [],
+      configureWifi: async (bleId, ssid, password, progress, deviceId) => {
+        events.push(['wifi', bleId, deviceId, ssid]);
+        if (deviceId !== info.device_id) throw Error('Wrong selected hardware');
+        progress(4); info.wifi_status = 'connected'; info.wifi_ssid = ssid; info.ip_address = '192.168.1.66';
+        return { success: true, ipAddress: info.ip_address };
+      },
+      learnNearby: async (bleId, deviceId) => {
+        events.push(['remote', bleId, deviceId]);
+        return { protocol: 'GREE', brand: '' };
+      },
+      disconnectBle: async id => { events.push(['disconnect', id]); },
+    },
+    DeviceService: { registerController: async (...args) => { events.push(['save', ...args]); return receipt; } },
+    UserDeviceStorage: { recordUserNode: async () => {} },
+    loadDevices: () => new Promise(() => {}), // A background refresh cannot hold up a confirmed save.
+  };
+  const names = ['handleSelectBleDevice', 'handleConfigureWifi', 'handleSniffRemote', 'handleSaveNewDevice', 'handleCloseAddModal'];
+  const code = names.map(declaration).join('\n');
+  for (const setter of new Set(code.match(/\bset[A-Z]\w+/g))) {
+    const field = setter[3].toLowerCase() + setter.slice(4);
+    context[setter] = value => { context[field] = value; };
+  }
+  vm.runInNewContext(ts.transpileModule(code + ';exports.handlers={' + names.join(',') + '};', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, context);
+  return { context, events, alerts, info, confirmSave, ...module.exports.handlers };
+}
+
+test('registration advances from the selected firmware identity through Wi-Fi and IR to a confirmed save', async () => {
+  const h = firmwareWizard();
+  await h.handleSelectBleDevice({ id: 'ble-one', bleId: 'ble-one', name: 'EcoTrack controller' });
+  assert.equal(h.context.addStep, 'wifi');
+  assert.equal(h.context.targetBleDevice.deviceId, h.info.device_id);
+  h.context.selectedWifiSsid = 'Facility 2.4';
+  h.context.wifiPassword = 'fixture-password';
+  await h.handleConfigureWifi();
+  assert.equal(h.context.addStep, 'naming');
+  assert.equal(h.context.assignedIp, '192.168.1.66');
+  assert.equal(h.events.find(event => event[0] === 'wifi')[2], h.info.device_id);
+  await h.handleSniffRemote();
+  assert.equal(h.context.detectedRemoteInfo.protocol, 'GREE');
+  h.context.friendlyName = 'Room 1 controller';
+  h.context.customAirconName = 'Room 1 AC';
+  h.context.selectedBrand = 'Manual brand';
+  const saving = h.handleSaveNewDevice();
+  await Promise.resolve();
+  await h.handleSaveNewDevice();
+  h.handleCloseAddModal();
+  assert.equal(h.context.addModalVisible, true);
+  assert.equal(h.events.filter(event => event[0] === 'save').length, 1);
+  const saved = h.events.find(event => event[0] === 'save');
+  assert.equal(saved[2], h.info.device_id);
+  assert.equal(saved[3].protocol_name, 'GREE');
+  assert.equal(saved[3].installation_attempt_id, '00000000-0000-4000-8000-000000000001');
+  h.confirmSave({ id: 'committed-node' });
+  await saving;
+  assert.equal(h.context.addStep, 'success');
+  assert.equal(h.context.wifiPassword, '');
+  assert.equal(h.context.registrationSavePending.current, false);
+  assert.deepEqual(h.alerts, []);
+});
+
+test('connection failure returns to discovery and a cancelled connection cannot advance the wizard', async () => {
+  const failed = firmwareWizard();
+  failed.context.BleDeviceService.readControllerInfo = async () => { throw Error('Bluetooth disconnected'); };
+  await failed.handleSelectBleDevice({ id: 'ble-one', bleId: 'ble-one' });
+  assert.equal(failed.context.addStep, 'find');
+  assert.match(failed.context.connectError, /Bluetooth disconnected/);
+  const cancelled = firmwareWizard();
+  let reply;
+  cancelled.context.BleDeviceService.readControllerInfo = () => new Promise(resolve => { reply = resolve; });
+  const selecting = cancelled.handleSelectBleDevice({ id: 'ble-one', bleId: 'ble-one' });
+  await new Promise(resolve => setImmediate(resolve));
+  cancelled.handleCloseAddModal();
+  reply(cancelled.info);
+  await selecting;
+  assert.equal(cancelled.context.addModalVisible, false);
+  assert.equal(cancelled.events.filter(event => event[0] === 'status').length, 0);
 });

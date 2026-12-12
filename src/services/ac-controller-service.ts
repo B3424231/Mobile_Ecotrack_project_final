@@ -537,12 +537,6 @@ export const AcControllerService = {
     if (!valid.valid) throw new Error(valid.errors.join(' '));
     await CloudHardware.request(nodeId, 'ac_intent', { aircon_id: device.id, protocol: payload.protocol, state: payload.state });
     return true;
-  },
-
-  async saveDesiredState(deviceId: string, state: Record<string, unknown>, protocol?: string): Promise<void> {
-    const device = await this.getAirconById(deviceId);
-    if (!device) throw new Error('AC device not found.');
-    await this.dispatchIntent(device.nodeId, { aircon_id: device.id, protocol: protocol || device.protocolName || device.protocol, state });
   }
 
 };

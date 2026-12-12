@@ -58,14 +58,17 @@ test('overnight wake windows and midnight settings are supported',async()=>{
  assert.equal(f.context.to24HourHHMM('00:00'),'00:00');
 });
 test('offline rule evaluation clears old violation timers without triggering stale readings',async()=>{
- const f=fixture();f.store.set('ecoTrack_violation_start_rule-one_AC-Controller-1','1');f.store.set('ecoTrack_alert_triggered_rule-one_AC-Controller-1','1');
+ const f=fixture();
+ const names=['ecoTrack_violation_start_rule-one_node-one','ecoTrack_violation_start_rule-one_node-one_evidence','ecoTrack_alert_triggered_rule-one_node-one'];
+ f.context.EcoTrackAccountStorage={removeItem:key=>f.store.delete('fixture-admin:'+key)};
+ for(const name of names){ f.store.set('fixture-admin:'+name,'1'); f.store.set('other-admin:'+name,'1'); }
  f.setHardware([f.state({last_seen:new Date(f.context.Date.now()-90000).toISOString()})]);
- await f.context.evaluateTelemetryAgainstRules({id:f.node.id,name:f.node.name,temp:99,battery:0});
- assert.equal(f.writes.length,0);assert.equal(f.store.has('ecoTrack_violation_start_rule-one_AC-Controller-1'),false);
- assert.equal(f.store.has('ecoTrack_alert_triggered_rule-one_AC-Controller-1'),false);
+ await f.context.evaluateTelemetryAgainstRules({id:f.node.id,name:f.node.name,temp:99,battery:0,observed_at:new f.context.Date().toISOString()});
+ assert.equal(f.writes.length,0);
+ for(const name of names){ assert.equal(f.store.has('fixture-admin:'+name),false); assert.equal(f.store.has('other-admin:'+name),true); }
 });
 test('genuine fresh online temperature violation still triggers',async()=>{
- const f=fixture(12);f.setHardware([f.state()]);await f.context.evaluateTelemetryAgainstRules({id:f.node.id,name:f.node.name,temp:30});
+ const f=fixture(12);f.setHardware([f.state()]);await f.context.evaluateTelemetryAgainstRules({id:f.node.id,name:f.node.name,temp:30,observed_at:new f.context.Date().toISOString()});
  assert.equal(f.writes.length,1);assert.equal(f.shown.length,1);assert.match(f.writes[0].content,/Temperature went above/);
 });
 test('sleeping hardware does not generate a stale temperature rule alert',async()=>{
@@ -89,7 +92,7 @@ function diagnostics(){
  const src=fs.readFileSync(path.join(desktop,'public/js/maintenance-modal.js'),'utf8');
  const ast=ts.createSourceFile('maintenance.js',src,ts.ScriptTarget.Latest,true);assert.equal(ast.parseDiagnostics.length,0);
  const functions=[];function visit(n){if(ts.isFunctionDeclaration(n)&&['formatBatteryDisplay','maintenanceControllerDiagnostics','currentMaintenanceControllers'].includes(n.name?.text))functions.push(n.getText(ast));ts.forEachChild(n,visit);}visit(ast);
- const c=vm.createContext({Date});vm.runInContext(functions.join('\n'),c);return c;
+ const c=vm.createContext({Date,window:{}});vm.runInContext(functions.join('\n'),c);return c;
 }
 test('maintenance unknown measurements never become 24C, 101.3kPa or 100%',()=>{
  const c=diagnostics(),now=Date.now(),empty=c.maintenanceControllerDiagnostics({}, {last_seen:new Date(now).toISOString()},now);
@@ -112,11 +115,11 @@ function controllerStore() {
   AirconProfileManager:{getAll:()=>[{device_id:'AC-ASSET',name:'Equipment Name',node_id:'physical-node'}]},
   NodeService:{getNode:id=>{assert.ok(id,'Never look up an undefined controller identity');return id==='physical-node'?node:null;}}
  }}});
- vm.runInContext('let _nodesAirconCache=[];'+functions.join('\n')+';globalThis.controllers='+proxy+';',c);
+ vm.runInContext('let _nodesAirconCache=[], _maintenanceInventoryReady=false;'+functions.join('\n')+';globalThis.controllers='+proxy+';',c);
  return c;
 }
 test('maintenance fallback resolves controller metadata instead of the equipment name',()=>{
- const c=controllerStore(),rows=c.getAirconsDatabase();assert.equal(rows[0].id,'AC-ASSET');assert.equal(rows[0].nodeName,'Actual Controller');assert.equal(rows[0].nodeId,'node-db');assert.equal(rows[0].state,'Online');assert.equal(rows[0].controls.temp.val,'23°C');assert.equal(rows[0].controls.pressure.val,'Unavailable');
+ const c=controllerStore(),rows=c.getAirconsDatabase();assert.equal(rows[0].id,'AC-ASSET');assert.equal(rows[0].nodeName,'Actual Controller');assert.equal(rows[0].nodeId,'node-db');assert.equal(rows[0].state,'Online');assert.equal(rows[0].controls.temp.val,'23°C');assert.equal(rows[0].controls.signal.val,'-70 dBm');
 });
 test('maintenance controller proxy supports iteration without converting a Symbol to a number',()=>{
  const c=controllerStore();const rows=Array.from(c.controllers);assert.equal(rows.length,1);assert.equal(rows[0].id,'AC-ASSET');assert.equal(c.controllers.find(row=>row.id==='AC-ASSET').nodeName,'Actual Controller');

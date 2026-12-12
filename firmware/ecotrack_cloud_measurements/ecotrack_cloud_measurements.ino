@@ -266,8 +266,9 @@ constexpr uint32_t RECHECK_SLEEP_SECONDS = 900;
 constexpr char SERVICE_UUID[] = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
 constexpr char INFO_UUID[] = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
 constexpr char WIFI_UUID[] = "1c95d5e3-d8f7-413a-bf3d-7a2e5d7be87e";
-constexpr char VERSION[] = "cloud-ir-device-2.3-battery";
+constexpr char VERSION[] = "cloud-ir-device-2.4-wifi-scan";
 constexpr char CAPTURE_UUID[] = "b80301f3-639c-4eaf-bcc0-537759229321";
+constexpr char WIFI_SCAN_UUID[] = "9f1c7d2e-4a83-4b1f-9c6e-2d5a8b3f7c41";
 
 constexpr uint16_t IR_CAPTURE_BUFFER = 1024;
 constexpr bool IR_DEBUG_RAW = false;  // Set false after diagnosing an undecoded OFF packet.
@@ -289,6 +290,11 @@ uint32_t publishedCaptureSequence = 0;
 void processIrFrame(const IrCapturedFrame &capture);
 Preferences prefs;
 BLECharacteristic *infoCharacteristic = nullptr;
+BLECharacteristic *wifiScanCharacteristic = nullptr;
+volatile bool wifiScanRequested = false;
+bool wifiScanActive = false;
+String wifiScanRequestId;
+uint32_t wifiScanStartedAt = 0;
 QueueHandle_t provisionQueue;
 struct ProvisionMessage { char json[2049]; };
 portMUX_TYPE infoMutex = portMUX_INITIALIZER_UNLOCKED;
@@ -404,6 +410,7 @@ void updateBleInfo() {
   document["capabilities"]["ir_receiver"] = true;
   document["capabilities"]["ir_transmitter"] = IR_TX_ENABLED;
   document["capabilities"]["ble_ir_monitor"] = true;
+  document["capabilities"]["wifi_scan"] = true;
   if (WiFi.status() == WL_CONNECTED) {
     document["ip_address"] = WiFi.localIP().toString();
     document["wifi_ssid"] = WiFi.SSID(); document["rssi"] = WiFi.RSSI();
@@ -429,6 +436,63 @@ class CaptureCallbacks : public BLECharacteristicCallbacks {
     characteristic->setValue(String(local));
   }
 };
+// Nearby Wi-Fi must be scanned by this device: iOS forbids SSID enumeration and
+// Android needs extra native scanning, so results stream back as framed notifications.
+void notifyScanLine(const String &line) {
+  if (!wifiScanCharacteristic || !bluetoothConnected) return;
+  wifiScanCharacteristic->setValue(line.c_str());
+  wifiScanCharacteristic->notify();
+  delay(12);  // Let the client drain one framed notification before the next.
+}
+void failWifiScan(const char *code) {
+  notifyScanLine(String("X|") + wifiScanRequestId + "|" + code);
+  wifiScanActive = false;
+  wifiScanRequestId = "";
+}
+class WifiScanCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *characteristic) override {
+    String payload = characteristic->getValue();
+    JsonDocument request;
+    String id;
+    if (!deserializeJson(request, payload)) id = String(request["request_id"] | "");
+    wifiScanRequestId = id.length() > 0 && id.length() <= 40 ? id : String("scan");
+    if (!wifiScanActive) wifiScanRequested = true;
+  }
+};
+// Runs the scan asynchronously so the BLE callback and the IR receiver never block.
+void pollWifiScan() {
+  if (wifiScanRequested) {
+    wifiScanRequested = false;
+    if (wifiScanActive) return;
+    WiFi.scanDelete();
+    if (WiFi.scanNetworks(true, false) == WIFI_SCAN_FAILED) { failWifiScan("SCAN_FAILED"); return; }
+    wifiScanActive = true;
+    wifiScanStartedAt = millis();
+    return;
+  }
+  if (!wifiScanActive) return;
+  const int found = WiFi.scanComplete();
+  if (found == WIFI_SCAN_RUNNING) {
+    if (millis() - wifiScanStartedAt > 15000) { WiFi.scanDelete(); failWifiScan("TIMEOUT"); }
+    return;
+  }
+  if (found == WIFI_SCAN_FAILED) { failWifiScan("SCAN_FAILED"); return; }
+  const String id = wifiScanRequestId;
+  wifiScanActive = false;
+  wifiScanRequestId = "";
+  notifyScanLine("S|" + id + "|" + String(found));
+  int sent = 0;
+  for (int i = 0; i < found && sent < 16; i++) {
+    const String name = WiFi.SSID(i);
+    if (name.isEmpty()) continue;  // Hidden networks carry no selectable name.
+    notifyScanLine("N|" + String((int)WiFi.RSSI(i)) + "|" +
+      String(WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? 0 : 1) + "|" +
+      String((int)WiFi.channel(i)) + "|" + name);
+    sent++;
+  }
+  notifyScanLine("E|" + id);
+  WiFi.scanDelete();
+}
 class ProvisionCallbacks : public BLECharacteristicCallbacks {
   String id, assembled;
   int nextPart = 0, totalParts = 0;
@@ -494,6 +558,17 @@ void beginBluetooth() {
   BLECharacteristic *capture = service->createCharacteristic(CAPTURE_UUID, BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_READ_ENC);
   #endif
   capture->setCallbacks(new CaptureCallbacks());
+  #if defined(CONFIG_BLUEDROID_ENABLED)
+  BLECharacteristic *scan = service->createCharacteristic(WIFI_SCAN_UUID,
+    BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_NOTIFY);
+  scan->setAccessPermissions(ESP_GATT_PERM_READ_ENC | ESP_GATT_PERM_WRITE_ENC);
+#else
+  BLECharacteristic *scan = service->createCharacteristic(WIFI_SCAN_UUID,
+    BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_READ_ENC |
+    BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_ENC | BLECharacteristic::PROPERTY_NOTIFY);
+  #endif
+  scan->setCallbacks(new WifiScanCallbacks());
+  wifiScanCharacteristic = scan;
   service->start();
   BLEAdvertising *advertising = BLEDevice::getAdvertising();
   advertising->addServiceUUID(SERVICE_UUID); advertising->setScanResponse(true); advertising->start();
@@ -1153,7 +1228,7 @@ void setup() {
 void loop() {
   updateRotationMeasurement();
   updateBatteryStatus();
-  processProvisioning(); manageWifi(); collectIR();
+  processProvisioning(); manageWifi(); pollWifiScan(); collectIR();
   captureTelemetryReading();
   if (advertiseAgain) { advertiseAgain = false; BLEDevice::startAdvertising(); }
   if (learningId.length() && (int32_t)(millis() - learningDeadline) >= 0) { setAck(learningId, false, JsonVariantConst(), "No new IR signal received within six seconds."); learningId = ""; }

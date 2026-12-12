@@ -43,7 +43,10 @@ test('login preserves password whitespace and removes legacy password caches',as
  assert.equal(h.cache.has('ecotrack_staff_pwd_staff1'),false);
 });
 test('registration uses Auth without role or profile-link authority and requires confirmation',async()=>{
- const h=setup();const r=await h.service.registerStaffMember('Worker','09123456789','WORKER@example.test','password');
+ const h=setup();
+ assert.equal((await h.service.registerStaffMember('', '123', 'invalid', '')).success,false);
+ assert.equal(h.calls.some(c=>c[0]==='signup'),false);
+ const r=await h.service.registerStaffMember('Worker','09123456789','WORKER@example.test','password');
  assert.equal(r.success,false);assert.match(r.error,/confirm/);
  const data=h.calls.find(c=>c[0]==='signup')[1];assert.equal(data.email,profile.email);
  assert.deepEqual(Object.keys(data.options.data).sort(),['full_name','phone']);

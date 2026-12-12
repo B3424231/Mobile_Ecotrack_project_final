@@ -33,7 +33,6 @@ interface SettingsContextType {
   updateSetting: <K extends keyof SystemSettings>(key: K, value: SystemSettings[K]) => void;
   saveAllSettings: (newSettings: SystemSettings) => Promise<boolean>;
   resetDefaults: () => Promise<void>;
-  clearLocalCache: () => Promise<void>;
   formatTemperatureDisplay: (celsiusVal?: number | string | null) => string;
   triggerHaptic: () => void;
 }
@@ -45,7 +44,6 @@ const SettingsContext = createContext<SettingsContextType>({
   updateSetting: () => {},
   saveAllSettings: async () => false,
   resetDefaults: async () => {},
-  clearLocalCache: async () => {},
   formatTemperatureDisplay: () => '',
   triggerHaptic: () => {},
 });
@@ -160,17 +158,6 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const clearLocalCache = async () => {
-    try {
-      await AsyncStorage.removeItem('ecotrack_telemetry_cache');
-      await AsyncStorage.removeItem('ecotrack_reports_cache');
-      await AsyncStorage.removeItem('ecotrack_nodes_cache');
-      triggerHaptic();
-    } catch (err) {
-      console.warn('Failed to clear cache:', err);
-    }
-  };
-
   // Convert raw Celsius value to user's configured unit (°C or °F)
   const formatTemperatureDisplay = (celsiusVal?: number | string | null): string => {
     if (celsiusVal == null || celsiusVal === '') return 'N/A';
@@ -193,7 +180,6 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         updateSetting,
         saveAllSettings,
         resetDefaults,
-        clearLocalCache,
         formatTemperatureDisplay,
         triggerHaptic,
       }}

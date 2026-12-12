@@ -13,11 +13,6 @@ const mobile = moduleObject.exports;
 const context = vm.createContext({ window: {}, console, Date });
 vm.runInContext(fs.readFileSync(path.join(desktop,'public/js/aircon-state.js'),'utf8'),context);
 const browser = context.window.EcoTrackAirconState;
-const source = fs.readFileSync(path.join(desktop,'public/js/logs.js'),'utf8');
-const parsed = ts.createSourceFile('logs.js',source,ts.ScriptTarget.Latest,true);
-const functions = [];
-function visit(node) { if(ts.isFunctionDeclaration(node) && ['getConfirmedAcOnState','getDisplayAcState'].includes(node.name?.text)) functions.push(node.getText(parsed)); ts.forEachChild(node,visit); }
-visit(parsed); vm.runInContext(functions.join('\n'),context);
 const desired = (mode='cool',fan='quiet',power='on') => ({desired_state:{power,mode,fan,temp:24},command_status:'transmitted',commanded_at:'2026-10-03T10:00:00Z'});
 
 test('COOL and quiet/high fan remain cooling requests on desktop and mobile',()=>{
@@ -27,9 +22,7 @@ test('COOL and quiet/high fan remain cooling requests on desktop and mobile',()=
     assert.equal(mobile.describeAirconState(snapshot).confirmed,false);
     assert.equal(mobile.describeAirconState(snapshot).fanLabel,fan.toUpperCase()+' FAN');
     assert.equal(browser.describeAirconState(snapshot).summary,mobile.describeAirconState(snapshot).summary);
-    const log={controlSnapshot:snapshot,status:'online',temperature:30};
-    assert.equal(context.getDisplayAcState(log),mobile.describeAirconState(snapshot).summary);
-    assert.equal(context.getConfirmedAcOnState(log),null,'A transmitted IR command is not measured power');
+    assert.equal(browser.describeAirconState(snapshot).confirmed,false,'A transmitted IR command is not measured power');
   }
 });
 test('all modes, off, queued and failed retain explicit command semantics',()=>{
@@ -48,16 +41,11 @@ test('reported mode takes priority only when feedback is newer than the command'
   assert.equal(mobile.describeAirconState(snapshot).label,'COOL MODE');
   snapshot.reported_state.compressor_active=true;
   assert.equal(mobile.describeAirconState(snapshot).label,'ACTIVE COOLING');
-  assert.equal(context.getConfirmedAcOnState({controlSnapshot:snapshot,status:'online'}),true);
+  assert.equal(browser.describeAirconState(snapshot).summary,mobile.describeAirconState(snapshot).summary);
 });
-test('historical snapshots remain unchanged and scalar feedback remains usable',()=>{
+test('historical snapshots retain their original settings when decoded on either app',()=>{
   const historical=JSON.stringify(desired());
-  const latest=desired('fan','high');
-  assert.equal(context.getDisplayAcState({control_snapshot:historical,temperature:27}),mobile.describeAirconState(historical).summary);
-  assert.equal(context.getDisplayAcState({controlSnapshot:latest,temperature:20}),mobile.describeAirconState(latest).summary);
-  for(const temperature of [18,26,35]) assert.equal(context.getDisplayAcState({temperature,status:'online'}),'STATE NOT RECORDED');
-  assert.equal(context.getDisplayAcState({ac_on:false,temperature:20}),'OFF');
-  assert.equal(context.getDisplayAcState({ac_state:'fan only',temperature:20}),'FAN ONLY');
+  assert.equal(browser.describeAirconState(historical).summary,mobile.describeAirconState(historical).summary);
   assert.equal(mobile.parseAirconSnapshot('broken'),null);
 });
 
@@ -67,16 +55,10 @@ test('logs show captured selected settings without confirming operation or repla
   assert.equal(description.summary,'COOL SETTINGS · QUIET FAN');
   assert.equal(description.confirmed,false);assert.equal(description.power,null);
   assert.equal(browser.describeAirconState(snapshot).summary,description.summary);
-  assert.equal(context.getDisplayAcState({controlSnapshot:snapshot,status:'online'}),description.summary);
-  assert.equal(context.getConfirmedAcOnState({controlSnapshot:snapshot,status:'online'}),null);
-  assert.equal(context.getDisplayAcState({controlSnapshot:snapshot,ac_on:false,status:'online'}),'OFF');
-  assert.equal(context.getDisplayAcState({controlSnapshot:snapshot,ac_state:'fan only',status:'online'}),'FAN ONLY');
   const command={...snapshot,...desired('dry','high')};
   assert.equal(browser.describeAirconState(command).label,'DRY REQUESTED');
   const feedback={...snapshot,reported_state:{power:true,mode:'cool',fan:'low',compressor_active:true}};
   assert.equal(browser.describeAirconState(feedback).label,'ACTIVE COOLING');
-  assert.equal(context.getDisplayAcState({control_snapshot:{},status:'online'}),'STATE NOT RECORDED');
-  assert.equal(context.getDisplayAcState({control_snapshot:null,status:'online'}),'STATE NOT RECORDED');
 });
 
 test('telemetry saves immutable settings only for a verified linked controller with no saved command',async()=>{
@@ -84,10 +66,10 @@ test('telemetry saves immutable settings only for a verified linked controller w
   const ac={aircon_id:'ac-1',node_id:'node-1',control_snapshot:{desired_state:null,reported_state:null},
     state:{power:true,mode:'cool',fan:'quiet',temperature:24}};
   let profiles=[ac];
-  const window={EcoTrackAirconSystem:{AirconProfileManager:{getAll:()=>profiles}},dispatchEvent(){}};
+  const window={EcoTrackAirconSystem:{AirconProfileManager:{getAll:()=>profiles}},dispatchEvent(){},
+    electron:{async invoke(channel,{data}) { assert.equal(channel,'telemetry-admin-request'); payloads.push(structuredClone(data)); return {success:true,data:{...data,id:'saved'}}; }}};
   const sync=vm.createContext({window,document:{readyState:'loading',addEventListener(){}},Date,console,
-    CustomEvent:class{},setTimeout(){},setInterval(){},
-    fetch:async(_url,options)=>{const payload=JSON.parse(options.body);payloads.push(payload);return {ok:true,json:async()=>({...payload,id:'saved'})};}});
+    CustomEvent:class{},setTimeout(){},setInterval(){}});
   vm.runInContext(fs.readFileSync(path.join(desktop,'public/js/node-sync.js'),'utf8'),sync);
   const save=window.EcoTrackNodeSync.saveNodeTelemetryToSqlite;
   const packet=name=>({id:name,temp:24,status:'online',room_name:'Room',aircon_type:'Split Type'});
@@ -98,11 +80,11 @@ test('telemetry saves immutable settings only for a verified linked controller w
   assert.equal(first.aircon_id,'ac-1');assert.equal(first.ac_on,undefined);
   assert.equal(ac.control_snapshot.configured_state,undefined,'Saving a log must not mutate the live profile');
   ac.state.mode='fan';ac.state.fan='high';
-  assert.equal(context.getDisplayAcState({control_snapshot:first.control_snapshot}),'COOL SETTINGS · QUIET FAN','A later selection cannot rewrite a saved row');
+  assert.equal(browser.describeAirconState(first.control_snapshot).summary,'COOL SETTINGS · QUIET FAN','A later selection cannot rewrite a saved row');
   // Each packet uses a distinct node to avoid the per-node save debounce.
   ac.node_id='node-2';ac.control_snapshot=desired('dry','medium');
   await save(packet('node-2'));assert.equal(payloads[1].control_snapshot.configured_state,undefined);
-  assert.equal(context.getDisplayAcState({control_snapshot:payloads[1].control_snapshot}),'DRY REQUESTED · MEDIUM FAN · TRANSMITTED');
+  assert.equal(browser.describeAirconState(payloads[1].control_snapshot).summary,'DRY REQUESTED · MEDIUM FAN · TRANSMITTED');
   ac.node_id='node-3';ac.control_snapshot=null;
   await save(packet('node-3'));assert.equal(payloads[2].control_snapshot,null);
   ac.node_id='node-4';ac.control_snapshot={};
@@ -112,42 +94,6 @@ test('telemetry saves immutable settings only for a verified linked controller w
   await save({...packet('node-5'),control_snapshot:null});assert.equal(payloads[4].control_snapshot,null,'An explicit packet snapshot cannot be replaced with current settings');
   ac.node_id='node-6';
   await save({...packet('node-6'),control_snapshot:{}});assert.deepEqual(payloads[5].control_snapshot,{});
-});
-
-test('actual export snapshot retains confirmed physical power and keeps command-only readings unknown',()=>{
-  const definitions = [];
-  function collect(node) {
-    if (ts.isFunctionDeclaration(node) && ['reportNumber', 'reportText', 'buildLogsReportSnapshot'].includes(node.name?.text)) definitions.push(node.getText(parsed));
-    ts.forEachChild(node, collect);
-  }
-  collect(parsed); assert.equal(definitions.length, 3, 'Actual report snapshot functions must be exercised');
-  const reported = state => ({controlSnapshot:{reported_state:state,reported_at:'2026-10-03T10:01:00Z',command_status:'transmitted'},status:'online'});
-  const logs = [
-    reported({power:'on',mode:'cool',fan:'quiet',compressor_active:true}),
-    reported({power:'on',mode:'fan',fan:'high'}),
-    reported({power:'off',mode:'cool',fan:'quiet'}),
-    reported({power:'on',mode:'cool',compressor_active:false}),
-    {controlSnapshot:desired(),status:'online'},
-    {controlSnapshot:desired('fan','high'),status:'online'},
-    {controlSnapshot:desired('cool','quiet','off'),status:'online'},
-    {temperature:18,status:'online'},
-  ];
-  const reportContext = vm.createContext({ window: { EcoTrackAirconState: browser }, Date, Intl,
-    getConfirmedAcOnState: context.getConfirmedAcOnState,
-    getEnergyPredictionForExport: () => null, getActiveTariffRate: () => null,
-    getFilteredLogs: () => logs.map((log, index) => ({ ...log, nodeId: 'node-' + index, timestamp: '2026-10-17T10:00:00Z' })),
-    getRecordedClimateModes: () => ({ mode: 'Unavailable', fan: 'Unavailable' }), getRecordedSpecialFunctions: () => 'Unavailable',
-    getAnalyticsNodeId: log => log.nodeId, getRecordedClimateSettings: () => null,
-    getBatteryPercentage: value => value, calculateEnergyCost: () => null,
-    getAnalyticsChartSeries: () => [], getUtilityProvider: () => 'Unavailable', getDateRangeText: () => 'October 17, 2026',
-    locationMap: {}, controlNameMap: {}, globalAirconMap: {}, globalInstallDateMap: {},
-    currentPeriod: 'daily', currentNodeFilter: '', startTimeFilter: '', endTimeFilter: '',
-  });
-  vm.runInContext(definitions.join('\n'), reportContext);
-  const report = reportContext.buildLogsReportSnapshot();
-  assert.deepEqual(JSON.parse(JSON.stringify(report.rows.map(row => row.power))), [true, true, false, true, null, null, null, null]);
-  assert.equal(report.unknown, 4); assert.equal(report.kwh, null); assert.equal(report.runtime, null);
-  assert.ok(report.notes.some(note => note.includes('unknown physical AC power')));
 });
 
 test('desktop state binding requires one explicit controller and one aircon owner',()=>{

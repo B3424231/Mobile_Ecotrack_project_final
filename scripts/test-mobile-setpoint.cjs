@@ -32,11 +32,11 @@ function render(file,item){
  const text=value=>value==null?'':typeof value==='object'?Array.isArray(value)?value.map(text).join(' '):text(value.props?.children):String(value);
  return text(tree);
 }
-test('actual card and its details keep Temperature label and show target 24 instead of outlet 18',()=>{
+test('actual card and details identify the setpoint separately from outlet temperature',()=>{
  for(const file of ['src/components/sensor-card.tsx','src/components/sensor-detail-sheet.tsx']){
   const item={id:'node',name:'AC',deviceMode:'both',setpoint:24,ventTemp:'18.0 °C',rotation_rpm:600,rotation_quality:'ok',sensorConfig:{airflow_reference:{rpm:1200}}};
-  const text=render(file,item);assert.match(text,/Temperature\s+24 °C/);assert.match(text,/AC target setpoint/);assert.doesNotMatch(text,/18\.0|18 °C/);assert.match(text,/50%/);
-  const missing=render(file,{...item,setpoint:undefined});assert.match(missing,/Temperature\s+Unavailable/);assert.doesNotMatch(missing,/18\.0|18 °C/);
+  const text=render(file,item);assert.match(text,/Temperature setpoint\s+24 °C/);assert.doesNotMatch(text,/18\.0|18 °C/);
+  const missing=render(file,{...item,setpoint:undefined});assert.match(missing,/Temperature setpoint\s+Unavailable/);assert.doesNotMatch(missing,/18\.0|18 °C/);
  }
 });
 test('scoped fallback reads the linked desktop AC target even without a new sensor measurement',async()=>{

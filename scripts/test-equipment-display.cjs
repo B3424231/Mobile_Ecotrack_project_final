@@ -47,7 +47,7 @@ function harness(overrides = {}, denied = []) {
     } }).outputText;
     vm.runInNewContext(source, { module, exports: module.exports,
       process: { env: { EXPO_PUBLIC_SUPABASE_URL: 'https://test.invalid', EXPO_PUBLIC_SUPABASE_ANON_KEY: 'test-key' } },
-      Date, console: { warn() {}, error() {}, log() {} }, setTimeout, clearTimeout, AbortController,
+      Date, URL, console: { warn() {}, error() {}, log() {} }, setTimeout, clearTimeout, AbortController,
       require(name) {
         if (name === 'react-native') return { Platform: { OS: 'android' } };
         if (name === '@supabase/supabase-js') return { createClient: () => client };

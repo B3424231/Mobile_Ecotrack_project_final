@@ -47,12 +47,18 @@ test('RPM formatting preserves real zero and rejects invalid values without requ
  assert.equal(airflow.airflowRpmText(600,'fault'),'—');assert.equal(airflow.airflowPercent(600,'ok',{airflow_reference:{rpm:1200}}),50);
 });
 
-test('mobile card and details keep fan mode and omit rotation for every reading',()=>{
+test('controller card and details show mode, setpoint and fan regardless of stored role',()=>{
  const Card=load('src/components/sensor-card.tsx').AcControllerCard,Detail=load('src/components/sensor-detail-sheet.tsx').AcControllerDetailSheet;
- for(const Component of [Card,Detail]) for(const rotation_rpm of [600,0,null]){
-  const html=SSR.renderToStaticMarkup(React.createElement(Component,{controller:{...item,rotation_rpm},onPress(){},visible:true,onClose(){},slideAnim:new Web.Animated.Value(0)}));
+ for (const Component of [Card, Detail]) for (const deviceMode of ['controller', 'monitoring', 'both', undefined]) {
+  const render = setpoint => SSR.renderToStaticMarkup(React.createElement(Component, {
+   controller: {...item, deviceMode, setpoint}, onPress(){}, visible: true, onClose(){}, slideAnim: new Web.Animated.Value(0),
+  }));
+  const html = render(22);
+  assert.ok(html.includes('Operating mode') && html.includes('>Dry<'), 'Operating mode should show the AC mode');
+  assert.ok(html.includes('Temperature setpoint') && html.includes('>22 °C<'), 'Target temperature should be visible');
+  assert.ok(html.includes('Fan setting') && html.includes('>Auto<'), 'Fan setting should be visible');
   assert.doesNotMatch(html,/RPM|Airflow Indicator|saved reference|Use current reading as 100%/i);
-  assert.match(html,/Fan setting/);assert.match(html,/>Auto</);assert.match(html,/Aircon state/);assert.match(html,/Dry/);
+  assert.ok(render(undefined).includes('>Unavailable<'), 'Missing setpoint should be unavailable');
  }
 });
 

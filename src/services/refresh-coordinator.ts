@@ -12,7 +12,7 @@ type Lifecycle = {
 };
 
 /** Serialize reads and coalesce background events into one fresh foreground read. */
-export function createRefreshCoordinator(task: (isCurrent: () => boolean) => Promise<void>, delayMs = 150, lifecycle?: Lifecycle): RefreshCoordinator {
+export function createRefreshCoordinator(task: (isCurrent: () => boolean) => Promise<void>, delayMs = 150, lifecycle?: Lifecycle, refreshOnForeground = true): RefreshCoordinator {
   let active: Promise<void> | null = null;
   let foreground = !lifecycle?.currentState || lifecycle.currentState === 'active';
   let pending = false, disposed = false, epoch = 0;
@@ -39,7 +39,9 @@ export function createRefreshCoordinator(task: (isCurrent: () => boolean) => Pro
     foreground = value; epoch++;
     if (timer) { clearTimeout(timer); timer = null; pending = true; }
     if (!value) { if (active) pending = true; return; }
-    void refresh().catch(() => { /* The screen retains its snapshot and exposes retry. */ });
+    if (pending || refreshOnForeground) {
+      void refresh().catch(() => { /* The screen retains its snapshot and exposes retry. */ });
+    }
   };
   const listener = lifecycle?.addEventListener('change', state => setActive(state === 'active'));
   return {

@@ -7,9 +7,14 @@ const ts=require('typescript');
 const root=process.env.ECOTRACK_CONTROL_SOURCE_ROOT || path.resolve('../EcoTrackDesktopDashboardNew-main-control');
 const scheduler=fs.readFileSync(process.env.ECOTRACK_SCHEDULER_SOURCE || path.join(root,'public/js/scheduler.js'),'utf8');
 const tree=ts.createSourceFile('scheduler.js',scheduler,ts.ScriptTarget.Latest,true);
-const names=['normalizeScheduleTime','nodeSleepNote','schedulerSelectedSettings','getSchedulerTargetTemperature','getSchedulerPowerMode','getSchedulerControlSnapshot','getSchedulerControlMode','refreshSchedulerControlModes','createTableRow','formatTimeDisplay'];
+const names=['normalizeScheduleTime','nodeSleepNote','schedulerSelectedSettings','getSchedulerTargetTemperature','getSchedulerPowerMode','getSchedulerControlSnapshot','getSchedulerControlMode','refreshSchedulerControlModes','createTableRow','formatTimeDisplay','schedulerDeviceStatePresentation'];
 const functions=[];
-const find=node=>{if(ts.isFunctionDeclaration(node) && names.includes(node.name?.text))functions.push(node.getText(tree));ts.forEachChild(node,find);};find(tree);
+const find=node=>{
+  if(ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) functions.push(node.getText(tree));
+  if(ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration =>
+    ['schedulerEscape','schedulerControllerMode'].includes(declaration.name.getText(tree)))) functions.push(node.getText(tree));
+  ts.forEachChild(node,find);
+};find(tree);
 function fixture() {
   const storage={};
   const localStorage={getItem:key=>storage[key]??null,setItem:(key,value)=>storage[key]=String(value),removeItem:key=>delete storage[key]};

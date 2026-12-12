@@ -64,7 +64,7 @@ test('desktop recognizes an explicitly parented legacy child even without a repa
 test('every desktop database channel checks trusted caller, real session and admin role',async()=>{
  const source=read('src/main.js'); let handler,executed=0,session=null,identity={id:'admin'},role=false;
  const context=vm.createContext({ipcMain:{handle(_,fn){handler=fn;}},isTrustedDatabaseCaller:event=>event.trusted,
-  databaseSessionSync:Promise.resolve(),getSupabaseAdmin:()=>({auth:{getSession:async()=>({data:{session}}),getUser:async()=>({data:{user:identity}})},rpc:()=>({then(resolve,reject){return Promise.resolve({data:role,error:null}).then(resolve,reject);}})})});
+  databaseSessionSync:Promise.resolve(),databaseSubject:'admin',getSupabaseAdmin:()=>({auth:{getSession:async()=>({data:{session}}),getUser:async()=>({data:{user:identity}})},rpc:()=>({then(resolve,reject){return Promise.resolve({data:role,error:null}).then(resolve,reject);}})})});
  vm.runInContext(extract(source,'function registerDatabaseHandler(', '// Identifier lookup'),context);
  context.registerDatabaseHandler('test',()=>{executed++;return {success:true};});
  assert.equal((await handler({trusted:false})).success,false);
@@ -85,7 +85,7 @@ test('desktop fetch channels authorize with the installed Supabase RPC builder',
  });
  const handlers=new Map(),calls=[];
  const context=vm.createContext({ipcMain:{handle:(channel,handler)=>handlers.set(channel,handler)},
-  isTrustedDatabaseCaller:()=>true,databaseSessionSync:Promise.resolve(),
+  isTrustedDatabaseCaller:()=>true,databaseSessionSync:Promise.resolve(),databaseSubject:'admin',
   getSupabaseAdmin:()=>({auth:{getSession:async()=>({data:{session:{user:{id:'admin'}}}}),
    getUser:async()=>({data:{user:{id:'admin'}}})},rpc:client.rpc.bind(client)})});
  vm.runInContext(extract(read('src/main.js'),'function registerDatabaseHandler(', '// Identifier lookup'),context);
@@ -99,7 +99,7 @@ test('desktop fetch channels authorize with the installed Supabase RPC builder',
 test('desktop denies RPC errors, rejection and non-boolean admin responses without running a handler',async()=>{
  let handler,executed=0,result,transportError=false,syncError=false;
  const context=vm.createContext({ipcMain:{handle:(_,fn)=>{handler=fn;}},isTrustedDatabaseCaller:()=>true,
-  databaseSessionSync:Promise.resolve(),getSupabaseAdmin:()=>({
+  databaseSessionSync:Promise.resolve(),databaseSubject:'admin',getSupabaseAdmin:()=>({
    auth:{getSession:async()=>({data:{session:{user:{id:'admin'}}}}),getUser:async()=>({data:{user:{id:'admin'}}})},
    rpc:()=>{if(syncError)throw Error('RPC construction failed');return {then(resolve,reject){return (transportError?Promise.reject(Error('Network failed')):Promise.resolve(result)).then(resolve,reject);}}}
   })});
@@ -231,20 +231,74 @@ test('push retries transient failures, removes invalid tokens and suppresses for
  const revoked=pushHarness([delivery],{cutoff:new Date(Date.now()+3600000).toISOString()});await revoked.run();assert.equal(revoked.requests.length,0);assert.equal(revoked.updates[0].status,'failed');
 });
 
-test('native token registration uses EAS project, current Auth binding and preferences',async()=>{
- const calls=[],cache=new Map(),module={exports:{}};
- const native={getPermissionsAsync:async()=>({status:'granted'}),getExpoPushTokenAsync:async args=>{assert.equal(args.projectId,'synthetic-project');return {data:'ExpoPushToken[synthetic]'};}};
- const requireMock=name=>({
-  './supabase':{supabase:{rpc:async(name,args)=>{calls.push({name,args});return {error:null};}}},
-  '@react-native-async-storage/async-storage':{setItem:async(key,value)=>cache.set(key,value)},
-  'react-native':{Platform:{OS:'android'}},'expo-constants':{default:{expoConfig:{extra:{eas:{projectId:'synthetic-project'}}}}},
-  'expo-device':{isDevice:true},'expo-notifications':native
- }[name]);
- const js=ts.transpileModule(fs.readFileSync('src/services/mobile-notifications.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
- vm.runInNewContext(js,{exports:module.exports,module,require:requireMock,console});
- assert.equal(await module.exports.registerMobilePushToken({critical:true,maintenance:false}),true);
- assert.equal(calls[0].name,'ecotrack_register_push_token');assert.equal(calls[0].args.p_maintenance,false);assert.equal(calls[0].args.staff_id,undefined);
- assert.equal(cache.get('ecotrack_expo_push_token'),'ExpoPushToken[synthetic]');
- native.getPermissionsAsync=async()=>({status:'denied'});
- assert.equal(await module.exports.registerMobilePushToken({critical:true,maintenance:true}),false);assert.equal(calls.length,1);
+test('native token registration uses EAS project, current Auth binding and preferences', async () => {
+  const { createClient } = require('@supabase/supabase-js');
+  const calls = [];
+  const cache = new Map();
+  const module = { exports: {} };
+  const origin = 'https://push-fixture.invalid';
+  const email = 'tech@example.invalid';
+  const subject = 'd8fa1ac7-296c-4ddc-9978-1d82e38bf087';
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  const jwtPart = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const accessToken = [
+    jwtPart({ alg: 'HS256', typ: 'JWT' }),
+    jwtPart({ sub: subject, exp: expiresAt, aud: 'authenticated' }),
+    'fixture',
+  ].join('.');
+  const supabase = createClient(origin, 'fixture-key', {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: {
+      async fetch(input, init) {
+        const url = new URL(input);
+        assert.equal(url.origin, origin);
+        assert.equal(init.method, 'POST');
+        if (url.pathname === '/auth/v1/token' && url.searchParams.get('grant_type') === 'password') {
+          assert.equal(JSON.parse(init.body).email, email);
+          return Response.json({
+            access_token: accessToken,
+            refresh_token: 'fixture-refresh',
+            token_type: 'bearer',
+            expires_in: 3600,
+            expires_at: expiresAt,
+            user: { id: subject, email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {} },
+          });
+        }
+        assert.equal(url.pathname, '/rest/v1/rpc/ecotrack_register_push_token');
+        calls.push({ authorization: new Headers(init.headers).get('Authorization'), body: JSON.parse(init.body) });
+        return Response.json(true);
+      },
+    },
+  });
+  const native = {
+    getPermissionsAsync: async () => ({ status: 'granted' }),
+    async getExpoPushTokenAsync({ projectId }) {
+      assert.equal(projectId, 'synthetic-project');
+      return { data: 'ExpoPushToken[synthetic]' };
+    },
+  };
+  const requireFixture = name => ({
+    './supabase': { supabase },
+    '@react-native-async-storage/async-storage': { setItem: async (key, value) => cache.set(key, value) },
+    'react-native': { Platform: { OS: 'android' } },
+    'expo-constants': { default: { expoConfig: { extra: { eas: { projectId: 'synthetic-project' } } } } },
+    'expo-device': { isDevice: true },
+    'expo-notifications': native,
+  }[name]);
+  const { outputText } = ts.transpileModule(fs.readFileSync('src/services/mobile-notifications.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  });
+  vm.runInNewContext(outputText, { exports: module.exports, module, require: requireFixture, console });
+  const login = await supabase.auth.signInWithPassword({ email, password: 'fixture-only' });
+  assert.equal(login.error, null);
+  assert.equal(login.data.session.user.id, subject);
+  assert.equal(await module.exports.registerMobilePushToken({ critical: true, maintenance: false }), true);
+  assert.deepEqual(calls, [{
+    authorization: 'Bearer ' + accessToken,
+    body: { p_token: 'ExpoPushToken[synthetic]', p_platform: 'android', p_critical: true, p_maintenance: false },
+  }]);
+  assert.equal(cache.get('ecotrack_expo_push_token'), 'ExpoPushToken[synthetic]');
+  native.getPermissionsAsync = async () => ({ status: 'denied' });
+  assert.equal(await module.exports.registerMobilePushToken({ critical: true, maintenance: true }), false);
+  assert.equal(calls.length, 1);
 });

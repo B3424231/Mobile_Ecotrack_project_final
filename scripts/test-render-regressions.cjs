@@ -22,7 +22,15 @@ function loadComponent(file) {
     { module, exports: module.exports, require: name => {
       if (name === '@/services/controller-display') {
         const helper = { exports: {} };
-        vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/services/controller-display.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: helper, exports: helper.exports });
+        function service(name) {
+          const source = fs.readFileSync('src/services/' + name.replace(/^\.\//, '') + '.ts', 'utf8');
+          const child = { exports: {} };
+          vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+            module: child, exports: child.exports, require: service, Date
+          });
+          return child.exports;
+        }
+        helper.exports = service('controller-display');
         return helper.exports;
       }
       return mocks[name] || {};
@@ -39,7 +47,7 @@ function textValues(element) {
 
 test('controller card retains hook order when data disappears and preserves the legacy sensor prop', () => {
   const h = loadComponent('src/components/sensor-card.tsx'), card = h.exports.AcControllerCard;
-  const sensor = { id: 'synthetic', name: 'Legacy sensor', ventTemp: '24°C', status: 'optimal', battery: '90' };
+  const sensor = { id: 'synthetic', name: 'Legacy sensor', setpoint: 24, status: 'optimal', battery: '90' };
   const empty = h.render(card, { onPress() {} });
   const loaded = h.render(card, { sensor, onPress() {} });
   const missingAgain = h.render(card, { onPress() {} });

@@ -20,6 +20,8 @@ export function AcControllerDetailSheet({ visible, controller, sensor, onClose, 
   const item = controller || sensor;
   if (!visible || !item) return null;
   const isDark = effectiveTheme === 'dark', connection = controllerConnection(item), battery = batteryReading(item.battery, item.batteryState, item.connectionState === 'online');
+  const batteryTone = battery.color === '#10b981' ? colors.success : battery.color === '#f59e0b'
+    ? colors.warning : battery.color === '#ef4444' ? colors.error : colors.textMuted;
   const connectionTone = connection.label === 'Online' ? colors.success
     : connection.label === 'Sleeping' ? colors.warning : colors.textSecondary;
   const panel = { backgroundColor: isDark ? UiColors[effectiveTheme].backgroundSelected : UiColors[effectiveTheme].background, borderColor: isDark ? UiColors[effectiveTheme].border : UiColors[effectiveTheme].border };
@@ -34,10 +36,10 @@ export function AcControllerDetailSheet({ visible, controller, sensor, onClose, 
     ['Report interval', item.interval || '—'],
     ['Wake / sleep', item.dailySchedule || '—'],
   ];
-  const values = item.deviceMode === 'monitoring' || item.deviceMode === 'both' ? [
-      ['Temperature', targetTemperature],
-      ['Fan setting', fanSettingReading(item)],
-    ] : [];
+  const values = [
+    ['Temperature setpoint', targetTemperature],
+    ['Fan setting', fanSettingReading(item)],
+  ];
   return <View style={[StyleSheet.absoluteFill, { zIndex: 100 }]}>
     <Pressable accessibilityLabel="Close AC device details" style={styles.backdrop} onPress={onClose} />
     <Animated.View style={[styles.sheet, { backgroundColor: isDark ? UiColors[effectiveTheme].backgroundElement : UiColors[effectiveTheme].backgroundElement, borderColor: UiColors[effectiveTheme].panelBorder, transform: [{ translateY: slideAnim }] }]}>
@@ -54,22 +56,28 @@ export function AcControllerDetailSheet({ visible, controller, sensor, onClose, 
       <SafeAreaView edges={['bottom']} style={{ flexShrink: 1 }}>
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.body}>
           <View style={styles.connection}><View style={[styles.dot, { backgroundColor: connectionTone }]} /><ThemedText style={[styles.connectionText, { color: connectionTone }]}>{connection.label}</ThemedText></View>
-          {!!values.length && <View style={styles.grid}>
+          <View style={styles.grid}>
             {values.map(([label, value]) => <View key={label} style={[styles.metric, panel]}>
               <ThemedText style={[styles.label, { color: colors.textSecondary }]}>{label}</ThemedText>
               <ThemedText style={[styles.metricValue, { color: colors.text }]}>{value}</ThemedText>
-              {label === 'Temperature' && <ThemedText style={[styles.label, { color: colors.textSecondary }]}>AC target setpoint</ThemedText>}
             </View>)}
-          </View>}
+          </View>
           <View style={[styles.panel, panel]}>
-            <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Aircon state</ThemedText>
+            <ThemedText style={[styles.label, { color: colors.textSecondary }]}>Operating mode</ThemedText>
             <ThemedText style={[styles.value, { color: colors.text }]}>{airconStateReading(item)}</ThemedText>
           </View>
           <View style={[styles.panel, panel]}>
             <ThemedText style={[styles.section, { color: colors.text }]}>AC Device details</ThemedText>
             {rows.map(([label, value]) => <View key={label} style={styles.row}>
               <ThemedText style={[styles.rowLabel, { color: colors.textSecondary }]}>{label}</ThemedText>
-              <ThemedText style={[styles.rowValue, { color: colors.text }]}>{value}</ThemedText>
+              {label === 'Battery' && battery.status === 'Charging' ? (
+                <View style={[styles.rowValue, styles.chargingValue]}>
+                  <AppIcon name="battery-charging" size={17} color={batteryTone} />
+                  <ThemedText style={[styles.rowValueText, { color: batteryTone, flexShrink: 1 }]}>{value}</ThemedText>
+                </View>
+              ) : (
+                <ThemedText style={[styles.rowValue, styles.rowValueText, { color: colors.text }]}>{value}</ThemedText>
+              )}
             </View>)}
           </View>
           <Pressable accessibilityRole="button" onPress={() => { onClose(); router.push({ pathname: '/Maintenance', ...(item.activeReportId ? { params: { reportId: item.activeReportId } } : {}) } as any); }} style={[styles.checklist, panel]}>
@@ -104,7 +112,9 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
   section: { fontSize: 14, lineHeight: 21, fontWeight: '700', marginBottom: 4 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 5 },
   rowLabel: { flexBasis: '36%', flexGrow: 1, fontSize: 12, lineHeight: 19 },
-  rowValue: { flexBasis: '55%', flexGrow: 1, minWidth: 0, fontSize: 12, lineHeight: 19, textAlign: 'right' },
+  rowValue: { flexBasis: '55%', flexGrow: 1, minWidth: 0 },
+  rowValueText: { fontSize: 12, lineHeight: 19, textAlign: 'right' },
+  chargingValue: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 5 },
   checklist: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14, borderRadius: 13, borderWidth: 1 },
 });
 const themedStyles = { light: createStyles(UiColors.light), dark: createStyles(UiColors.dark) };

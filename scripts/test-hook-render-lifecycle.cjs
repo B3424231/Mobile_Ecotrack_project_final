@@ -104,23 +104,23 @@ test('settings reflect loaded preferences, persist user edits, save current valu
     criticalAlertsEnabled: true, maintenanceRemindersEnabled: true, hapticFeedbackEnabled: true };
   let settings = { ...defaults }, saved;
   const context = {
-    ...presentation, useAuth: () => ({ userId: 'staff' }), setTimeout() {},
+    ...presentation, useAuth: () => ({ userId: 'staff' }), useLocalSearchParams: () => ({}), setTimeout() {},
     useSettings: () => ({ settings, effectiveTheme: 'light', colors: {},
       updateSetting: (key, value) => { settings = { ...settings, [key]: value }; },
       saveAllSettings: async values => { saved = { ...values }; return true; },
       resetDefaults: async () => { settings = { ...defaults }; },
     }),
   };
-  const render = lifecycle('src/app/settings.tsx', 'SettingsScreen', 'return (',
-    'selectedTheme, tempUnit, autoSyncEnabled, handleThemeChange, handleTempUnitChange, handleAutoSyncToggle, handleSave, handleReset', context);
+  const render = lifecycle('src/app/profile.tsx', 'ProfileScreen', 'const fullName =',
+    'selectedTheme, tempUnit, autoSyncEnabled, handleThemeChange, handleTempUnitChange, handleAutoSyncToggle, handleSaveSettings, handleResetDefaults', context);
   assert.equal(render().selectedTheme, 'system');
   settings = { ...settings, theme: 'dark', tempUnit: 'F' };
   assert.equal(render().selectedTheme, 'dark');
   assert.equal(render().tempUnit, 'F');
   render().handleThemeChange('light'); render().handleTempUnitChange('C'); render().handleAutoSyncToggle(false);
   assert.equal(render().selectedTheme, 'light'); assert.equal(render().autoSyncEnabled, false);
-  await render().handleSave(); assert.deepEqual(saved, settings);
-  await render().handleReset(); assert.equal(render().selectedTheme, 'system'); assert.equal(render().autoSyncEnabled, true);
+  await render().handleSaveSettings(); assert.deepEqual(saved, settings);
+  await render().handleResetDefaults(); assert.equal(render().selectedTheme, 'system'); assert.equal(render().autoSyncEnabled, true);
 });
 
 test('banner animations and swipe handlers stay stable across renders and swipes dismiss the banner', () => {

@@ -183,23 +183,33 @@ for (const file of ['src/app/index.tsx', 'src/app/devices.tsx']) test(`F07 ${fil
   const parsed = ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX); let effect;
   const visit = node => { if (ts.isCallExpression(node) && node.expression.getText(parsed) === 'useEffect' &&
     node.arguments[0]?.getText(parsed).includes('CloudHardware.listUpdates')) effect = node.getText(parsed); ts.forEachChild(node, visit); };
-  visit(parsed); assert(effect); const c = clock(), life = lifecycle(); let cleanup, previousDeps, requests = 0, handler;
+  visit(parsed); assert(effect); const c = clock(), life = lifecycle(); let cleanup, previousDeps, requests = 0, manualReads = 0, handler;
   const query = evaluate(source('src/services/refresh-coordinator.ts'), c);
   const globals = { ...c, AppState: life, settings: { syncFrequency: 30, autoSyncEnabled: true }, ...query,
-    fetchControllers: async () => {}, refreshDeviceData: async () => {}, refreshRef: { current: null },
+    fetchControllers: async () => { manualReads++; }, refreshDeviceData: async () => { manualReads++; }, refreshRef: { current: null },
     isSessionCurrent: () => true, lastInventoryRead: { current: c.Date.now() },
     visibleControllers: { current: [{ id: 'n', lastSeen: '2026-11-06T00:00:00Z' }] }, visibleDevices: { current: [{ id: 'n' }] },
     setControllers() {}, setDevices() {}, setSelectedDevice() {}, applyHomeControllerState: item => item,
     CloudHardware: { listUpdates: async () => { requests++; return []; } }, fetchLiveSensorReadings: async () => [],
-    subscribeToNodes: callback => { handler = callback; return () => {}; },
-    DeviceService: { subscribeToDeviceChanges: callback => { handler = callback; return () => {}; }, refreshConnectionAge: value => value },
+    subscribeToNodes: callback => { handler = callback; return () => { handler = undefined; }; },
+    DeviceService: { subscribeToDeviceChanges: callback => { handler = callback; return () => { handler = undefined; }; }, refreshConnectionAge: value => value },
     useEffect(callback, deps) { if (!previousDeps || deps.some((value, i) => value !== previousDeps[i])) { cleanup?.(); cleanup = callback(); previousDeps = deps; } },
   };
   const context = vm.createContext(globals); vm.runInContext(compile(effect), context); await settle();
   await c.advance(29999); assert.equal(requests, 0); await c.advance(1); assert.equal(requests, 1);
   assert.equal(typeof handler, 'function'); context.settings = { ...context.settings, syncFrequency: 5 };
   vm.runInContext(compile(effect), context); await settle(); await c.advance(4999); assert.equal(requests, 1);
-  await c.advance(1); assert.equal(requests, 2); cleanup(); assert.equal(c.timers.size, 0);
+  await c.advance(1); assert.equal(requests, 2);
+  context.settings = { ...context.settings, autoSyncEnabled: false };
+  vm.runInContext(compile(effect), context); await settle();
+  assert.equal(handler, undefined);
+  await c.advance(30000); assert.equal(requests, 2);
+  const beforeResume = manualReads;
+  context.refreshRef.current.setActive(false); context.refreshRef.current.setActive(true);
+  await settle(); assert.equal(manualReads, beforeResume);
+  await context.refreshRef.current.refresh();
+  assert.equal(manualReads, beforeResume + 1);
+  cleanup(); assert.equal(c.timers.size, 0);
 });
 
 test('F02 provider clears identity immediately even if every cleanup transport remains pending', async () => {

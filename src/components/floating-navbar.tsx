@@ -1,3 +1,4 @@
+import { AVATAR_DEFAULT, AVATAR_MALE, AVATAR_FEMALE } from '@/constants/layout';
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, View, Pressable, Platform } from 'react-native';
 import { Image } from 'expo-image';
@@ -21,9 +22,6 @@ import {
   subscribeToMaintenanceReports 
 } from '@/services/supabase';
 
-const AVATAR_DEFAULT = require('@/assets/images/avatar_default.png');
-const AVATAR_MALE = require('@/assets/images/avatar_male.png');
-const AVATAR_FEMALE = require('@/assets/images/avatar_female.png');
 
 export type TabPageType = 'home' | 'sensor-location' | 'maintenance' | 'devices' | 'aircons' | 'notifications' | 'profile';
 

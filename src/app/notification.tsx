@@ -1,3 +1,4 @@
+import { SCREEN_HEIGHT } from '@/constants/layout';
 import { Colors as UiColors, type AppColors, Colors, Spacing } from '@/constants/theme';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
@@ -39,8 +40,6 @@ import {
 } from '@/services/mobile-notifications';
 import { useMobileNotifications } from '@/hooks/use-mobile-notifications';
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
-const SCREEN_WIDTH = Dimensions.get('window').width;
 
 // 2D Vector Icons
 const ICON_2D_CRITICAL_RED =

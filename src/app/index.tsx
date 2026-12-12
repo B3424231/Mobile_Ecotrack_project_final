@@ -1,3 +1,4 @@
+import { SCREEN_HEIGHT, AVATAR_DEFAULT, AVATAR_MALE, AVATAR_FEMALE } from '@/constants/layout';
 import { AppState } from 'react-native';
 import { Colors as UiColors, type AppColors, Colors, GlassStyles, Spacing } from '@/constants/theme';
 import { useState, useRef, useEffect, useCallback, type SetStateAction } from 'react';
@@ -47,13 +48,7 @@ import { LocationIcon } from '@/components/location-icon';
 import { AppIcon } from '@/components/app-icon';
 
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
-const SCREEN_WIDTH = Dimensions.get('window').width;
-const SIDEBAR_WIDTH = Math.min(SCREEN_WIDTH * 0.85, 340);
 
-const AVATAR_DEFAULT = require('@/assets/images/avatar_default.png');
-const AVATAR_MALE = require('@/assets/images/avatar_male.png');
-const AVATAR_FEMALE = require('@/assets/images/avatar_female.png');
 
 export default function HomeScreen() {
   const { logout, userId, userName, userRole, userPhone, userEmail, userAssignment, setUserAssignment, userAvatar, userCustomPhotoUri } = useAuth();
@@ -101,20 +96,20 @@ export default function HomeScreen() {
   }, [userId, userEmail, userPhone, userName, setUserAssignment, commit, startLoading, fail, isSessionCurrent]);
 
   useEffect(() => {
-    const refresh = createRefreshCoordinator(fetchControllers, 150, AppState);
+    const refresh = createRefreshCoordinator(fetchControllers, 150, AppState, settings.autoSyncEnabled);
     refreshRef.current = refresh;
     void refresh.refresh();
     let readingHardware = false, disposed = false;
-    const unsubscribe = subscribeToNodes((row?: CloudDeviceState) => {
+    const unsubscribe = settings.autoSyncEnabled ? subscribeToNodes((row?: CloudDeviceState) => {
       if (disposed || !isSessionCurrent()) return;
       if (!refresh.isActive()) { refresh.schedule(); return; }
       if (row) setControllers(current => current.map(item => applyHomeControllerState(item, row)));
       else refresh.schedule();
-    });
+    }) : undefined;
     const heartbeatTimer = setInterval(() => { if (refresh.isActive()) setControllers(current => current.map(item => applyHomeControllerState(item))); }, 15000);
-    const intervalId = setInterval(() => {
+    const intervalId = settings.autoSyncEnabled ? setInterval(() => {
       if (!refresh.isActive()) { refresh.schedule(); return; }
-      if (settings.autoSyncEnabled && Date.now() - lastInventoryRead.current >= 60000) void refresh.refresh();
+      if (Date.now() - lastInventoryRead.current >= 60000) void refresh.refresh();
       if (readingHardware) return;
       const visible = visibleControllers.current;
       const newest = Math.max(...visible.map(item => Date.parse(item.lastSeen || '')).filter(Number.isFinite));
@@ -134,12 +129,12 @@ export default function HomeScreen() {
           return applyHomeControllerState(next);
         }));
       }).catch(() => { /* Retain the last values and their original ages. */ }).finally(() => { readingHardware = false; });
-    }, settings.syncFrequency * 1000);
+    }, settings.syncFrequency * 1000) : undefined;
     return () => {
       disposed = true;
       refresh.dispose();
       if (refreshRef.current === refresh) refreshRef.current = null;
-      unsubscribe();
+      unsubscribe?.();
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (intervalId) clearInterval(intervalId);
     };

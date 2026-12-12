@@ -7,6 +7,9 @@ verify_jwt = false
 [functions.provision-admin]
 verify_jwt = false
 
+[functions.activate-staff]
+verify_jwt = false
+
 [functions.deliver-mobile-push]
 verify_jwt = false
 
